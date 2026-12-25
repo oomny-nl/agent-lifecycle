@@ -4,8 +4,7 @@
 
 > Names, endpoints and versions in this document follow the current code. See also the
 > [English guide](../README.md) and the [threat model](THREAT_MODEL.md) with the tests for each
-> risk. A few identifiers are half translated in the code, such as `reviewedOp` and
-> `expiry_date_verlengd`; they appear here exactly as they do in the code.
+> risk.
 
 Status: adopted on 17 October 2026 (version 4, after four review rounds). Repository:
 `agent-lifecycle`. README title: "What happens when the agent’s owner leaves?".
@@ -165,7 +164,7 @@ production you use your own namespace). Attributes:
 | `confirmedVersion` | string | readOnly | `meta.version` of the record at the moment of the last confirmation |
 | `nextReview` | dateTime | readOnly | `lastConfirmation` + `reviewPeriod` |
 | `confirmation_deadline` | dateTime | readOnly | Only with `review_required`: `statusSince` + `confirmation_window` |
-| `reviewedOp` | dateTime | readOnly | Registry time at which the effective status was determined (the demo clock, see 4.8) |
+| `reviewedAt` | dateTime | readOnly | Registry time at which the effective status was determined (the demo clock, see 4.8) |
 
 Durations use a limited ISO 8601 form: only weeks, days, hours, minutes and seconds (`P90D`, `P2W`,
 `PT36H`). Years and months are refused (`400 invalidValue`), as are zero and negative values.
@@ -228,7 +227,7 @@ from the stored status and the registry time `now`:
    The emergency stop is dominant; no other event (mover, change of owner, new expiry date, expiry)
    changes it. Only `PATCH active=true` by the administrator lifts it, after which the other rules
    apply again immediately.
-2. `expiry_date ≤ now`: `expired` (`expiry_date_reaches`), `statusSince = expiry_date`.
+2. `expiry_date ≤ now`: `expired` (`expiry_date_reached`), `statusSince = expiry_date`.
 3. Stored `active` and `nextReview ≤ now`: `review_required` (`periodic_review`),
    `statusSince = nextReview`, `confirmation_deadline = nextReview + confirmation_window`.
 4. `review_required` (stored or from rule 3) and `confirmation_deadline ≤ now`: `deactivated`
@@ -250,12 +249,12 @@ fails (4.4).
 | Mover: the owner's team membership actually changes | source, `PATCH`/`PUT`/`DELETE` on `/Groups` | team relationships in OpenFGA updated (access to the old team's case files disappears immediately); every agent of an owner whose membership actually changed: `review_required` (`owner_changed_team`). An agent that was already waiting for confirmation keeps its deadline but gets a new `meta.version`, so that a version read before the move no longer confirms. A repeated identical `PATCH` or a `PUT` with the same members changes nothing and does not force a review |
 | Leaver: owner `active=false` or deleted | source | agent `deactivated` (`owner_departed`), `active=false`, access relationships removed. On deletion the registry also takes the employee out of every group (logged per group as `member_removed`), so that no group refers to a `User` that does not exist |
 | Owner changed | administrator, `PATCH` on `owner` | the new owner must exist, be active and be human (`400`); `agent#owner` to the new owner; `review_required` (`new_owner`). This is also the recovery route after a leaver |
-| Configuration changed | administrator, `PATCH`/`PUT` on `purpose`, `permittedTools`, `publicKey`, `expiry_date`, `reviewPeriod` or `confirmation_window` | if the agent was `active`: `review_required` (`configuration_changed`), access relationships removed; the owner confirms the new configuration. A new `expiry_date` on an `expired` agent: `review_required` (`expiry_date_verlengd`) |
+| Configuration changed | administrator, `PATCH`/`PUT` on `purpose`, `permittedTools`, `publicKey`, `expiry_date`, `reviewPeriod` or `confirmation_window` | if the agent was `active`: `review_required` (`configuration_changed`), access relationships removed; the owner confirms the new configuration. A new `expiry_date` on an `expired` agent: `review_required` (`expiry_date_extended`) |
 | Periodic recertification | time rule 3 | `review_required` (`periodic_review`) |
 | Not confirmed | time rule 4 | `deactivated` (`not_reviewed`) |
-| Expiry | time rule 2 | `expired` (`expiry_date_reaches`), `active=false`, access relationships removed at the review run; the gateway and the OpenFGA condition already refuse before that |
+| Expiry | time rule 2 | `expired` (`expiry_date_reached`), `active=false`, access relationships removed at the review run; the gateway and the OpenFGA condition already refuse before that |
 | Emergency stop | administrator, `PATCH active=false` | `deactivated` (`disabled_by_administrator`), dominant; also on an agent that is already deactivated and after a leaver |
-| Reactivation | administrator, `PATCH active=true` | if the agent is effectively not enabled: `review_required` (`heractiveerd_by_administrator`), provided the owner exists and is active (otherwise `409`). If the agent is already enabled, nothing changes |
+| Reactivation | administrator, `PATCH active=true` | if the agent is effectively not enabled: `review_required` (`reactivated_by_administrator`), provided the owner exists and is active (otherwise `409`). If the agent is already enabled, nothing changes |
 | Deleted | administrator, `DELETE /Users/{id}` | all tuples of the agent removed (including `agent#owner`), logged as `removed` |
 
 Emergency stop and reactivation only follow an explicit instruction: a PATCH operation on `active`,
@@ -463,12 +462,12 @@ reason:
    status in step 2; so key and status never come from different versions. No record:
    `agent_unknown`.
 2. `lifecycle`: from the same record the registry supplies the effective status (4.2) and
-   `reviewedOp`. Required: `userType == agent`, `active == true`, `lifecycleStatus == active`.
+   `reviewedAt`. Required: `userType == agent`, `active == true`, `lifecycleStatus == active`.
    Otherwise `agent_deactivated`, `review_required` or `agent_expired`, together with
    `status_reason`.
 3. `tool`: OpenFGA `check(agent:<id>, allowed, tool:<name>)`. Otherwise `tool_not_allowed`.
 4. `relationship`: OpenFGA `check(agent:<id>, read | write_note, case:<nr>,
-   context={current_timestamp: reviewedOp})`. The same trusted registry time as in step 2.
+   context={current_timestamp: reviewedAt})`. The same trusted registry time as in step 2.
    Otherwise `missing_relationship`.
 5. `audit_log`: the decision (allowed or denied, with the outcome per step, the `meta.version` of
    the record that was read as `record_version` and the `jti`) is written to the registry before the
@@ -476,10 +475,9 @@ reason:
    `audit_not_recorded` and nothing happens. For a record `allowed` the registry checks this write
    **under the mutation lock**: the agent still exists, `meta.version` equals `record_version` and
    the effective status at that moment is `active`. Otherwise the registry records the record as
-   `denied` with reason `state_changed`, the concrete cause (for example the Dutch literal
-   `recordversie verouderd`, outdated record version) in `explanation` and `checks.audit_log` set to
-   `denied`, and answers `409`; the gateway refuses the tool call. This is the definitive moment of
-   admission.
+   `denied` with reason `state_changed`, the concrete cause (for example `record version is stale`)
+   in `explanation` and `checks.audit_log` set to `denied`, and answers `409`; the gateway refuses
+   the tool call. This is the definitive moment of admission.
 
 Skipped steps appear in the record as `not_executed`. The step `audit_log` is `ok` in every recorded
 `tools/call` record, even if an earlier step refused: recording the decision is that step. The only
@@ -534,7 +532,7 @@ kinds of records:
 
 | `kind` | Written by | Fields |
 |---|---|---|
-| `lifecycle` | registry | `event` (`confirmed`, `review_required`, `deactivated`, `expired`, `removed`, `tuples_not_synchronized`, `demo_clock_forward`), `agent`, `agent_name`, `owner`, `owner_name`, `actor` (`source`, `administrator`, `owner`, `check`, or `registry` for a time rule that the registry records before an event), `reason`, `status`, for a status transition `of` (previous status); for `confirmed` also `confirmedVersion` and `configuration` (4.2). Creation, emergency stop and reactivation are status transitions; the `reason` tells them apart (`awaiting_owner`, `disabled_by_administrator`, `heractiveerd_by_administrator`). A `tuples_not_synchronized` for the team relationships carries `caseworkers` (list of SCIM ids) instead of the agent fields; `demo_clock_forward` only has `actor` and, in `reason`, the duration |
+| `lifecycle` | registry | `event` (`confirmed`, `review_required`, `deactivated`, `expired`, `removed`, `tuples_not_synchronized`, `demo_clock_forward`), `agent`, `agent_name`, `owner`, `owner_name`, `actor` (`source`, `administrator`, `owner`, `check`, or `registry` for a time rule that the registry records before an event), `reason`, `status`, for a status transition `from_status` (previous status); for `confirmed` also `confirmedVersion` and `configuration` (4.2). Creation, emergency stop and reactivation are status transitions; the `reason` tells them apart (`awaiting_owner`, `disabled_by_administrator`, `reactivated_by_administrator`). A `tuples_not_synchronized` for the team relationships carries `caseworkers` (list of SCIM ids) instead of the agent fields; `demo_clock_forward` only has `actor` and, in `reason`, the duration |
 | `scim` | registry | `actor`, `operation`, `resource`, `outcome` (including refused attempts, such as the source creating an agent) |
 | `toolcall` | gateway through `POST /audit_log` | `agent`, `agent_name`, `owner_name`, `tool`, `case_id`, `decision`, `reason` (on refusal, including `state_changed` when the registry rejects the admission under the lock), `explanation` (the concrete cause of every refusal, including `state_changed`), `checks` (outcome per step or `not_executed`), `record_version`, `jti` |
 
@@ -576,7 +574,7 @@ tampered copy, the demo ends with an error status.
 | `GET /openfga` | gateway, administrator | Store and model id; first checks that store and model exist and otherwise restores them (4.3) |
 
 CLI `lifecycle-admin` (in the demo image): `overview`, `check`,
-`confirm <agent> --as_value <owner>`, `audit_log [--verify]`, `clock --forward <duration>`. The demo
+`confirm <agent> --as <owner>`, `audit_log [--verify]`, `clock --forward <duration>`. The demo
 uses the same functions.
 
 ### 4.8 Demo clock
@@ -584,7 +582,7 @@ uses the same functions.
 Lifecycle rules are time rules with periods of days and months. To show them deterministically
 without sleep steps, the registry has a **registry clock**: real time plus an offset that can only
 be moved forward (never back), with `DEMO_CLOCK=1` through `POST /admin/clock`. All lifecycle rules,
-`reviewedOp`, the `current_timestamp` for OpenFGA conditions and the timestamps in the audit log use
+`reviewedAt`, the `current_timestamp` for OpenFGA conditions and the timestamps in the audit log use
 the registry clock. Agent assertions use the real clock: their 60 s says something about the
 network, not about the lifecycle. Without `DEMO_CLOCK=1` the offset is zero and the endpoint does
 not exist (`404`); Compose sets `DEMO_CLOCK=1` on the registry, also for the integration tests, and
