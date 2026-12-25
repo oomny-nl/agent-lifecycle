@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  kwaliteit:
+  quality:
     name: Lint, type checks and unit tests
     runs-on: ubuntu-24.04
     steps:
@@ -52,7 +52,7 @@ jobs:
         if: always()
         run: make down
 
-  lab_secrets:
+  secret_scan:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-24.04
     steps:

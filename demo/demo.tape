@@ -1,5 +1,5 @@
-# Demo-opname met VHS (https://github.com/charmbracelet/vhs). Maak opnieuw met: make recording
-# De keten draait al (make recording start hem eerst met make up); de opname toont make play.
+# Demo recording with VHS (https://github.com/charmbracelet/vhs). Record again with: make recording
+# The stack is already running (make recording starts it with make up); the recording shows make play.
 Output docs/beeld/demo.mp4
 Output demo/recording.txt
 Require docker
