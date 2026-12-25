@@ -1,6 +1,6 @@
-"""Dunne laag om de officiële OpenFGA-SDK: checks en gewenste-toestandsynchronisatie van tuples.
+"""Thin layer around the official OpenFGA SDK: checks and desired-state synchronization of tuples.
 
-De register- en poortprocessen gebruiken deze module; de agent heeft geen route en geen sleutel.
+The registry and gateway processes use this module; the agent has no route and no key.
 """
 
 from __future__ import annotations
@@ -26,27 +26,27 @@ from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.exceptions import ApiException
 
 CONDITION = "not_expired"
-# De SDK zet een HTTP-foutstatus om in `ApiException`, maar laat verbindingsfouten en time-outs
-# van aiohttp ongewijzigd door (`openfga_sdk/rest.py`, `pool_manager.request`). Alle drie
-# betekenen: OpenFGA gaf geen bruikbaar antwoord.
+# The SDK turns an HTTP error status into `ApiException`, but lets connection errors and timeouts of
+# aiohttp through unchanged (`openfga_sdk/rest.py`, `pool_manager.request`). All three mean: OpenFGA
+# gave no usable answer.
 SDK_ERRORS = (ApiException, aiohttp.ClientError, TimeoutError)
-# OpenFGA weigert standaard een write met meer dan 100 tuples (`maxTuplesPerWrite`).
+# By default OpenFGA rejects a write with more than 100 tuples (`maxTuplesPerWrite`).
 MAX_PER_WRITE = 100
 
 
 class FgaError(Exception):
-    """OpenFGA gaf een fout of is onbereikbaar; de aanroeper faalt dicht."""
+    """OpenFGA returned an error or is unreachable; the caller fails closed."""
 
 
 @dataclass(frozen=True, order=True)
 class Tuple:
-    """Eén relatietuple, met optionele conditie.
+    """One relationship tuple, with an optional condition.
 
     Attributes:
-        user: Bijvoorbeeld `gebruiker:<id>`.
-        relation: Relatienaam.
-        object: Bijvoorbeeld `team:<id>`.
-        vervaldatum: Alleen bij `gebruiker#agent`: contextwaarde van de conditie (ISO 8601).
+        user: For example `user:<id>`.
+        relation: Name of the relation.
+        object: For example `team:<id>`.
+        expiry_date: Only for `user#agent`: context value of the condition (ISO 8601).
     """
 
     user: str
@@ -56,11 +56,11 @@ class Tuple:
 
     @property
     def key(self) -> tuple[str, str, str]:
-        """Waarmee OpenFGA een tuple identificeert: zonder conditie."""
+        """What OpenFGA identifies a tuple by: without the condition."""
         return self.user, self.relation, self.object
 
     def client_tuple(self) -> ClientTuple:
-        """Zet om naar het SDK-type."""
+        """Convert to the SDK type."""
         condition = None
         if self.expiry_date is not None:
             condition = RelationshipCondition(
@@ -73,7 +73,7 @@ class Tuple:
 
 @dataclass(frozen=True)
 class FgaIds:
-    """Store- en model-id, zoals het register ze heeft aangemaakt of teruggevonden."""
+    """Store and model id, as created or found by the registry."""
 
     store_id: str
     model_id: str
@@ -90,15 +90,15 @@ def _configuration(url: str, api_token: str, ids: FgaIds | None) -> ClientConfig
     )
 
 
-async def care_store(url: str, api_token: str, store_name: str, model: dict[str, Any]) -> FgaIds:
-    """Zorg dat de store met deze naam bestaat en een autorisatiemodel heeft; geef de id's terug.
+async def ensure_store(url: str, api_token: str, store_name: str, model: dict[str, Any]) -> FgaIds:
+    """Ensure that the store with this name exists and has an authorization model; return the ids.
 
-    Het register is eigenaar van store en model (DESIGN §4.3). Bestaat de store niet (eerste
-    start, of OpenFGA is met zijn in-memory datastore herstart), dan wordt hij aangemaakt en het
-    model uit `openfga/model.json` geschreven. Een bestaande store zonder model krijgt het model.
+    The registry owns store and model (DESIGN section 4.3). If the store does not exist (first
+    start, or OpenFGA was restarted with its in-memory datastore), it is created and the model from
+    `openfga/model.json` is written. An existing store without a model gets the model.
 
     Raises:
-        FgaFout: Als OpenFGA onbereikbaar is of een fout geeft.
+        FgaError: If OpenFGA is unreachable or returns an error.
     """
     try:
         async with OpenFgaClient(_configuration(url, api_token, None)) as client:
@@ -114,14 +114,14 @@ async def care_store(url: str, api_token: str, store_name: str, model: dict[str,
             if existing.authorization_model is not None:
                 return FgaIds(store_id, existing.authorization_model.id)
     except SDK_ERRORS as error:
-        raise FgaError(f"OpenFGA onbereikbaar of fout bij store of model: {error}") from error
+        raise FgaError(f"OpenFGA unreachable or error on store or model: {error}") from error
     return FgaIds(store_id, await _write_model(url, api_token, store_id, model))
 
 
 async def _write_model(url: str, api_token: str, store_id: str, model: dict[str, Any]) -> str:
-    """Schrijf het model in JSON-vorm (zoals `fga model transform` het levert) naar de store.
+    """Write the model in JSON form (as produced by `fga model transform`) to the store.
 
-    De SDK-modelklassen hebben geen JSON-constructor; de HTTP-API neemt de JSON rechtstreeks.
+    The SDK model classes have no JSON constructor; the HTTP API takes the JSON directly.
     """
     try:
         async with httpx2.AsyncClient(timeout=10) as http:
@@ -132,17 +132,17 @@ async def _write_model(url: str, api_token: str, store_id: str, model: dict[str,
             )
             reply.raise_for_status()
     except httpx2.HTTPError as error:
-        raise FgaError(f"autorisatiemodel schrijven mislukt: {error}") from error
+        raise FgaError(f"writing the authorization model failed: {error}") from error
     return str(reply.json()["authorization_model_id"])
 
 
 class Fga:
-    """OpenFGA-toegang voor register en poort.
+    """OpenFGA access for registry and gateway.
 
     Args:
-        url: HTTP-API van OpenFGA.
+        url: HTTP API of OpenFGA.
         api_token: Preshared key.
-        ids: Store- en model-id.
+        ids: Store and model id.
     """
 
     def __init__(self, url: str, api_token: str, ids: FgaIds) -> None:
@@ -151,27 +151,27 @@ class Fga:
         self.ids = ids
         self._configuration = _configuration(url, api_token, ids)
 
-    def renew(self, ids: FgaIds) -> bool:
-        """Gebruik nieuwe store- en model-id's (na herstel); True als ze veranderd zijn."""
-        status_changed = ids != self.ids
+    def update_ids(self, ids: FgaIds) -> bool:
+        """Use new store and model ids (after a restore); True if they changed."""
+        changed = ids != self.ids
         self.ids = ids
         self._configuration = _configuration(self._url, self._api_token, ids)
-        return status_changed
+        return changed
 
     async def check(
         self, user: str, relation: str, obj: str, context: dict[str, Any] | None = None
     ) -> bool:
-        """Eén relatievraag; faalt dicht met `FgaFout` bij een fout."""
+        """One relationship question; fails closed with `FgaError` on an error."""
         request = ClientCheckRequest(user=user, relation=relation, object=obj, context=context)
         try:
             async with OpenFgaClient(self._configuration) as client:
                 reply = await client.check(request)
         except SDK_ERRORS as error:
-            raise FgaError(f"OpenFGA-check mislukt: {error}") from error
+            raise FgaError(f"OpenFGA check failed: {error}") from error
         return bool(reply.allowed)
 
     async def read(self, obj: str, relation: str | None = None) -> set[Tuple]:
-        """Alle tuples op een object (en optioneel één relatie)."""
+        """All tuples on an object (and optionally one relation)."""
         return await self._read(ReadRequestTupleKey(object=obj, relation=relation))
 
     async def _read(self, key: ReadRequestTupleKey) -> set[Tuple]:
@@ -185,70 +185,70 @@ class Fga:
                         options["continuation_token"] = continuation
                     reply = await client.read(key, options)
                     for t in reply.tuples or []:
-                        found.add(_out_sdk(t.key))
+                        found.add(_from_sdk(t.key))
                     continuation = reply.continuation_token or None
                     if not continuation:
                         return found
         except SDK_ERRORS as error:
-            raise FgaError(f"OpenFGA-read mislukt: {error}") from error
+            raise FgaError(f"OpenFGA read failed: {error}") from error
 
-    async def read_per_subject(self, user: str, object_type: str) -> set[Tuple]:
-        """Alle tuples met dit subject op een objecttype, waar het object ook is."""
+    async def read_by_subject(self, user: str, object_type: str) -> set[Tuple]:
+        """All tuples with this subject on an object type, whatever the object is."""
         return await self._read(ReadRequestTupleKey(user=user, object=f"{object_type}:"))
 
-    async def read_everything(self) -> set[Tuple]:
-        """Alle tuples in de store (een read zonder tuple key)."""
+    async def read_all(self) -> set[Tuple]:
+        """All tuples in the store (a read without a tuple key)."""
         return await self._read(ReadRequestTupleKey())
 
     async def synchronize(self, obj: str, relation: str, desired: set[Tuple]) -> bool:
-        """Breng de tuples op `obj#relation` in de gewenste toestand en lees terug.
+        """Bring the tuples on `obj#relation` to the desired state and read them back.
 
         Returns:
-            True als er iets is veranderd.
+            True if anything changed.
 
         Raises:
-            FgaFout: Als schrijven mislukt of het teruglezen niet de gewenste toestand toont.
+            FgaError: If writing fails or reading back does not show the desired state.
         """
         current = await self.read(obj, relation)
         remove = current - desired
         add = desired - current
         if remove or add:
-            await self._pas_to(add, remove)
+            await self._apply_changes(add, remove)
         if await self.read(obj, relation) != desired:
-            raise FgaError(f"tuples op {obj}#{relation} kloppen na synchronisatie niet")
+            raise FgaError(f"tuples on {obj}#{relation} are wrong after synchronization")
         return bool(remove or add)
 
     async def synchronize_subject(self, user: str, object_type: str, desired: set[Tuple]) -> bool:
-        """Breng alle tuples van `user` op objecttype `objecttype` in de gewenste toestand.
+        """Bring all tuples of `user` on `object_type` to the desired state.
 
-        Leest per subject, zodat ook relaties op voormalige objecten (oude eigenaar, ingetrokken
-        tool, verwijderde groep) worden gevonden en verwijderd (DESIGN §4.3).
+        Reads per subject, so that relations on former objects (old owner, revoked tool, removed
+        group) are found and removed too (DESIGN section 4.3).
         """
-        current = await self.read_per_subject(user, object_type)
+        current = await self.read_by_subject(user, object_type)
         remove = current - desired
         add = desired - current
         if remove or add:
-            await self._pas_to(add, remove)
-        if await self.read_per_subject(user, object_type) != desired:
-            raise FgaError(f"tuples van {user} op {object_type} kloppen na synchronisatie niet")
+            await self._apply_changes(add, remove)
+        if await self.read_by_subject(user, object_type) != desired:
+            raise FgaError(f"tuples of {user} on {object_type} are wrong after synchronization")
         return bool(remove or add)
 
     async def remove(self, tuples: set[Tuple]) -> None:
-        """Verwijder deze tuples, in porties die OpenFGA in één write accepteert."""
+        """Remove these tuples, in batches that OpenFGA accepts in one write."""
         for part in _batches(tuples):
             await self._write(set(), part)
 
-    async def remove_everything(self, obj: str) -> None:
-        """Verwijder alle tuples op een object (bij `DELETE` van een agent)."""
+    async def remove_object(self, obj: str) -> None:
+        """Remove all tuples on an object (on `DELETE` of an agent)."""
         await self.remove(await self.read(obj))
 
-    async def _pas_to(self, add: set[Tuple], remove: set[Tuple]) -> None:
-        """Schrijf een verschil, in één write als OpenFGA hem zo accepteert.
+    async def _apply_changes(self, add: set[Tuple], remove: set[Tuple]) -> None:
+        """Write a difference, in one write if OpenFGA accepts it that way.
 
-        OpenFGA weigert een write met meer dan `MAX_PER_WRITE` tuples, en een write met dezelfde
-        sleutel in deletes en writes (`DuplicateTupleInWrite`), ook als alleen de conditie
-        verschilt, zoals bij een nieuwe vervaldatum. Dan gaan eerst de deletes en daarna de
-        writes, in porties: tussentijds is er minder toegang, nooit meer.
+        OpenFGA rejects a write with more than `MAX_PER_WRITE` tuples, and a write with the same key
+        in deletes and writes (`DuplicateTupleInWrite`), also if only the condition differs, as with
+        a new expiry date. In that case the deletes go first and then the writes, in batches: in
+        between there is less access, never more.
         """
         duplicate = {t.key for t in add} & {t.key for t in remove}
         if not duplicate and len(add) + len(remove) <= MAX_PER_WRITE:
@@ -267,18 +267,18 @@ class Fga:
             async with OpenFgaClient(self._configuration) as client:
                 await client.write(request)
         except SDK_ERRORS as error:
-            raise FgaError(f"OpenFGA-write mislukt: {error}") from error
+            raise FgaError(f"OpenFGA write failed: {error}") from error
 
 
 def _batches(tuples: set[Tuple]) -> list[set[Tuple]]:
     ordered = sorted(tuples)
     return [
-        set(ordered[begin : begin + MAX_PER_WRITE])
-        for begin in range(0, len(ordered), MAX_PER_WRITE)
+        set(ordered[start : start + MAX_PER_WRITE])
+        for start in range(0, len(ordered), MAX_PER_WRITE)
     ]
 
 
-def _out_sdk(key: Any) -> Tuple:
+def _from_sdk(key: Any) -> Tuple:
     expiry_date = None
     condition = getattr(key, "condition", None)
     if condition is not None and condition.context:

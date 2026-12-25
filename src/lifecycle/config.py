@@ -1,4 +1,4 @@
-"""Instellingen uit de omgeving, gedeeld door register, poort, agent, beheer-CLI en demo."""
+"""Settings from the environment, shared by registry, gateway, agent, admin CLI and demo."""
 
 from __future__ import annotations
 
@@ -13,21 +13,20 @@ def _env(name: str, default: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    """Configuratie van de demo-keten.
+    """Configuration of the demo stack.
 
     Attributes:
-        registry_url: Basis-URL van het SCIM-register zoals de containers hem bereiken.
-        gateway_url: Canonieke URL van de MCP-gateway; ook de `aud` van agent-asserties.
-        openfga_url: HTTP-API van OpenFGA.
-        openfga_store: Naam van de store; het register maakt haar aan en is er eigenaar van.
-        lab_secrets_dir: Map met lokaal gegenereerde tokens en sleutels (nooit in git).
-        db_path: SQLite-bestand van het register (SCIM-resources, logboek) of van de poort.
-        anchor_path: Apart bestand (eigen volume) met de ketenkop van het logboek per record.
-        max_skew: Maximale klokafwijking in seconden tussen agent en poort.
-        assertion_validity: Maximale levensduur van een agent-assertie in seconden.
-        default_review: Standaardduur (ISO 8601) van een bevestiging.
-        default_confirmation_window: Standaardduur (ISO 8601) om na "herbeoordeling vereist"
-            te bevestigen.
+        registry_url: Base URL of the SCIM registry as the containers reach it.
+        gateway_url: Canonical URL of the MCP gateway; also the `aud` of agent assertions.
+        openfga_url: HTTP API of OpenFGA.
+        openfga_store: Name of the store; the registry creates and owns it.
+        lab_secrets_dir: Directory with locally generated tokens and keys (never in git).
+        db_path: SQLite file of the registry (SCIM resources, audit log) or of the gateway.
+        anchor_path: Separate file (own volume) with the chain head of the audit log per record.
+        max_skew: Maximum clock skew in seconds between agent and gateway.
+        assertion_validity: Maximum lifetime of an agent assertion in seconds.
+        default_review: Default duration (ISO 8601) of a confirmation.
+        default_confirmation_window: Default time (ISO 8601) to confirm after "review required".
     """
 
     registry_url: str
@@ -44,12 +43,12 @@ class Settings:
 
     @property
     def scim_url(self) -> str:
-        """Basis van de SCIM-endpoints."""
+        """Base of the SCIM endpoints."""
         return f"{self.registry_url}/scim/v2"
 
     @classmethod
     def from_environment(cls) -> Settings:
-        """Lees de instellingen uit de omgeving; standaardwaarden horen bij de compose-keten."""
+        """Read the settings from the environment; the defaults match the Compose stack."""
         return cls(
             registry_url=_env("REGISTRY_URL", "http://registry:8000").rstrip("/"),
             gateway_url=_env("GATEWAY_URL", "http://gateway:8000/mcp"),

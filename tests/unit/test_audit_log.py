@@ -1,4 +1,4 @@
-"""Hashketen, anker en blokkeerstand van het logboek (ASI08, ASI10)."""
+"""Hash chain, anchor and blocked state of the audit log (ASI08, ASI10)."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_tampering_visible(tmp_path: Path) -> None:
     records = storage.audit_log()
     anchor = read_anchor(tmp_path / "anchor" / "anchor.log")
     assert verify_against_anchor(records, anchor).intact
-    records[1]["event"] = "iets anders"
+    records[1]["event"] = "something else"
     outcome = verify_against_anchor(records, anchor)
     assert (outcome.intact, outcome.error_record) == (False, 2)
 
@@ -50,14 +50,14 @@ def test_anchor_catches_omitted_tail(tmp_path: Path) -> None:
     _fill(storage)
     anchor = read_anchor(tmp_path / "anchor" / "anchor.log")
     records = storage.audit_log()
-    # Zonder anker zou een ingekorte keten intact lijken.
+    # Without an anchor a truncated chain would look intact.
     outcome = verify_against_anchor(records[:-1], anchor)
     assert (outcome.intact, outcome.error_record) == (False, 3)
     assert not verify_against_anchor([], anchor).intact
 
 
-def _hang_record_to(tmp_path: Path) -> None:
-    """Correct gehasht record rechtstreeks in SQLite, zonder anker (crash of schrijftoegang)."""
+def _append_raw_record(tmp_path: Path) -> None:
+    """Correctly hashed record straight into SQLite, without anchor (crash or write access)."""
     with _db(tmp_path) as db:
         previous = db.execute("SELECT hash FROM audit_log ORDER BY number DESC LIMIT 1").fetchone()[
             0
@@ -72,7 +72,7 @@ def _hang_record_to(tmp_path: Path) -> None:
 def test_not_anchored_tail_counted(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _fill(storage)
-    _hang_record_to(tmp_path)
+    _append_raw_record(tmp_path)
     outcome = verify_against_anchor(
         storage.audit_log(), read_anchor(tmp_path / "anchor" / "anchor.log")
     )
@@ -83,11 +83,11 @@ def test_restart_denies_unanchored_tail(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _fill(storage)
     storage.verify_at_start()
-    _hang_record_to(tmp_path)
+    _append_raw_record(tmp_path)
     restart = _storage(tmp_path)
-    with pytest.raises(AuditLogError, match="niet verankerd"):
+    with pytest.raises(AuditLogError, match="not anchored"):
         restart.verify_at_start()
-    # Het register verankert nooit zelf achteraf.
+    # The registry never anchors afterwards by itself.
     assert len(read_anchor(tmp_path / "anchor" / "anchor.log") or []) == 3
 
 
@@ -95,7 +95,7 @@ def test_restart_denies_log_without_anchor(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _fill(storage)
     (tmp_path / "anchor" / "anchor.log").write_text("", encoding="utf-8")
-    with pytest.raises(AuditLogError, match="anker is leeg"):
+    with pytest.raises(AuditLogError, match="anchor is empty"):
         _storage(tmp_path).verify_at_start()
 
 
@@ -104,70 +104,70 @@ def test_anchor_error_blocks_appends(tmp_path: Path) -> None:
     _fill(storage, 1)
     anchor = tmp_path / "anchor" / "anchor.log"
     anchor.unlink()
-    anchor.mkdir()  # elke append faalt nu met een OSError
-    with pytest.raises(AuditLogError, match="ankerwrite mislukt"):
-        storage.log({"kind": "lifecycle", "event": "zonder anker"}, NOW)
+    anchor.mkdir()  # every append now fails with an OSError
+    with pytest.raises(AuditLogError, match="anchor write failed"):
+        storage.log({"kind": "lifecycle", "event": "without anchor"}, NOW)
     assert storage.blocked
     anchor.rmdir()
-    # Ook als het anker weer schrijfbaar is, blijft het register dicht tot een herstart.
-    with pytest.raises(AuditLogError, match="geblokkeerd"):
-        storage.log({"kind": "lifecycle", "event": "na herstel"}, NOW)
+    # Even when the anchor is writable again, the registry stays closed until a restart.
+    with pytest.raises(AuditLogError, match="blocked"):
+        storage.log({"kind": "lifecycle", "event": "after repair"}, NOW)
 
 
 def test_appended_record_blocks_next_append(tmp_path: Path) -> None:
-    # Tijdens bedrijf: een correct gehasht record buiten het register om in SQLite gezet. De
-    # volgende legitieme append mag daar niet op voortbouwen en het zo alsnog laten verankeren.
+    # During operation: a correctly hashed record put into SQLite outside the registry. The next
+    # legitimate append must not build on it and get it anchored after all.
     storage = _storage(tmp_path)
     _fill(storage)
-    _hang_record_to(tmp_path)
-    with pytest.raises(AuditLogError, match="ketenkop"):
-        storage.log({"kind": "lifecycle", "event": "legitiem"}, NOW)
+    _append_raw_record(tmp_path)
+    with pytest.raises(AuditLogError, match="chain head"):
+        storage.log({"kind": "lifecycle", "event": "legitimate"}, NOW)
     assert storage.blocked
     assert len(read_anchor(tmp_path / "anchor" / "anchor.log") or []) == 3
 
 
 def test_gap_in_anchor_rejected(tmp_path: Path) -> None:
-    # Voortgebouwd op een tussengevoegd record: het anker mist dan een nummer vóór zijn laatste.
+    # Built on an inserted record: the anchor then misses a number before its last one.
     storage = _storage(tmp_path)
     _fill(storage, 4)
     anchor = tmp_path / "anchor" / "anchor.log"
-    rules = anchor.read_text(encoding="utf-8").splitlines()
-    anchor.write_text("\n".join(rules[:2] + rules[3:]) + "\n", encoding="utf-8")
+    lines = anchor.read_text(encoding="utf-8").splitlines()
+    anchor.write_text("\n".join(lines[:2] + lines[3:]) + "\n", encoding="utf-8")
     outcome = verify_against_anchor(storage.audit_log(), read_anchor(anchor))
     assert (outcome.intact, outcome.error_record) == (False, 3)
 
 
 def _deny(db: sqlite3.Connection, *tasks: str) -> None:
-    """Laat SQLite deze transactieopdrachten weigeren, zoals bij een volle schijf of lock."""
+    """Make SQLite refuse these transaction statements, as with a full disk or a lock."""
 
-    def authorization(action: int, arg1: str | None, *_: object) -> int:
+    def authorizer(action: int, arg1: str | None, *_: object) -> int:
         if action == sqlite3.SQLITE_TRANSACTION and arg1 in tasks:
             return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
 
-    db.set_authorizer(authorization)
+    db.set_authorizer(authorizer)
 
 
-def test_failed_commit_rolls_back_and_the_next_append_becomes_anchored(tmp_path: Path) -> None:
+def test_failed_commit_rolls_back_and_the_next_append_is_anchored(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _fill(storage, 1)
     _deny(storage._db, "COMMIT")
     with pytest.raises(sqlite3.DatabaseError), storage.transaction():
         storage.log({"kind": "toolcall", "decision": "allowed"}, NOW)
-    # Geen half open transactie en geen achtergebleven ankers: de toolcall bestaat niet.
+    # No half-open transaction and no leftover anchors: the tool call does not exist.
     assert not storage._db.in_transaction
     assert storage.blocked is None
     assert [r["event"] for r in storage.audit_log()] == ["step-0"]
     storage._db.set_authorizer(None)
-    # Een append buiten een transactie (zoals `POST /logboek`) wordt weer direct verankerd.
-    storage.log({"kind": "lifecycle", "event": "daarna"}, NOW)
+    # An append outside a transaction (such as `POST /audit_log`) is anchored directly again.
+    storage.log({"kind": "lifecycle", "event": "afterwards"}, NOW)
     anchor = read_anchor(tmp_path / "anchor" / "anchor.log")
     assert [number for number, _ in anchor or []] == [1, 2]
     outcome = verify_against_anchor(storage.audit_log(), anchor)
     assert (outcome.intact, outcome.not_anchored) == (True, 0)
 
 
-def test_transaction_that_not_back_too_roles_is_blocks_the_audit_log(tmp_path: Path) -> None:
+def test_transaction_that_cannot_roll_back_blocks_the_audit_log(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _fill(storage, 1)
     _deny(storage._db, "COMMIT", "ROLLBACK")
@@ -175,16 +175,16 @@ def test_transaction_that_not_back_too_roles_is_blocks_the_audit_log(tmp_path: P
         storage.log({"kind": "toolcall", "decision": "allowed"}, NOW)
     assert storage._db.in_transaction
     assert storage.blocked
-    assert any("weigert verdere appends" in n for n in info.value.__notes__)
-    # Niets belandt nog in de open transactie: niet als append, niet als nieuwe transactie.
-    with pytest.raises(AuditLogError, match="geblokkeerd"):
-        storage.log({"kind": "lifecycle", "event": "erachteraan"}, NOW)
-    with pytest.raises(AuditLogError, match="weigert verdere appends"), storage.transaction():
-        pytest.fail("een nieuwe transactie mag niet in de open transactie beginnen")
+    assert any("refuses further appends" in n for n in info.value.__notes__)
+    # Nothing ends up in the open transaction any more: no append, no new transaction.
+    with pytest.raises(AuditLogError, match="blocked"):
+        storage.log({"kind": "lifecycle", "event": "late"}, NOW)
+    with pytest.raises(AuditLogError, match="refuses further appends"), storage.transaction():
+        pytest.fail("a new transaction must not start inside the open transaction")
     assert len(read_anchor(tmp_path / "anchor" / "anchor.log") or []) == 1
 
 
-async def test_after_one_failed_commit_goes_the_next_request_durable(
+async def test_next_request_is_durable_after_a_failed_commit(
     registry: Registry,
 ) -> None:
     storage = registry.service.storage
@@ -193,18 +193,18 @@ async def test_after_one_failed_commit_goes_the_next_request_durable(
         await registry.request("POST", "/scim/v2/Users", "source", {"userName": "failed"})
     assert registry.service.storage.all("User") == []
     storage._db.set_authorizer(None)
-    await registry.human("lukt")
+    await registry.human("succeeds")
     records = storage.audit_log()
-    assert [r["resource"] for r in records if r["kind"] == "scim"] == ["User lukt"]
+    assert [r["resource"] for r in records if r["kind"] == "scim"] == ["User succeeds"]
     anchor = read_anchor(registry.service.cfg.anchor_path)
     assert (anchor or [])[-1] == (records[-1]["number"], records[-1]["hash"])
 
 
 @pytest.mark.parametrize("field_name", ["timestamp", "number", "previous", "hash"])
-def test_log_denies_fields_that_the_audit_log_itself_zet(tmp_path: Path, field_name: str) -> None:
+def test_log_denies_fields_the_audit_log_sets_itself(tmp_path: Path, field_name: str) -> None:
     storage = _storage(tmp_path)
     with pytest.raises(ValueError, match=field_name):
-        storage.log({"kind": "lifecycle", field_name: "van de client"}, NOW)
+        storage.log({"kind": "lifecycle", field_name: "from the client"}, NOW)
     assert storage.audit_log() == []
 
 
@@ -246,10 +246,10 @@ def _tool_records(registry: Registry) -> list[dict[str, Any]]:
         {"kind": "scim"},
         {"tool": None},
         {"agent": 5},
-        {"decision": "misschien"},
+        {"decision": "maybe"},
         {"checks": {"assertion": "ok"}},
         {"checks": dict.fromkeys(("assertion", "lifecycle", "tool", "relationship"), "ok")},
-        {"checks": dict.fromkeys(STEPS, "prima")},
+        {"checks": dict.fromkeys(STEPS, "fine")},
         {"decision": "allowed"},
     ],
 )
@@ -261,7 +261,7 @@ async def test_toolcall_record_outside_schema_denied(
     assert _tool_records(registry) == []
 
 
-async def test_toolcall_timestamp_comes_of_the_registry(registry: Registry) -> None:
+async def test_toolcall_timestamp_comes_from_the_registry(registry: Registry) -> None:
     reply = await registry.request("POST", "/audit_log", "gateway", _toolcall(None))
     assert reply.status_code == 201, reply.text
     [record] = _tool_records(registry)
@@ -269,7 +269,7 @@ async def test_toolcall_timestamp_comes_of_the_registry(registry: Registry) -> N
     assert parse_timestamp(record["timestamp"]) <= registry.service.clock.now()
 
 
-async def test_rejected_admission_records_audit_step_denied_fixed(registry: Registry) -> None:
+async def test_rejected_admission_records_audit_step_as_denied(registry: Registry) -> None:
     agent = await registry.agent(await registry.human("kees"))
     body = _toolcall(
         agent,
@@ -285,6 +285,6 @@ async def test_rejected_admission_records_audit_step_denied_fixed(registry: Regi
     assert (record["decision"], record["reason"], record["explanation"]) == (
         "denied",
         "state_changed",
-        "recordversie verouderd",
+        "record version is stale",
     )
     assert record["checks"] == {**dict.fromkeys(STEPS, "ok"), "audit_log": "denied"}

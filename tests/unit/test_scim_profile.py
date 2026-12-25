@@ -1,4 +1,4 @@
-"""SCIM-profiel aan de randen: hoofdletters, discovery, noodstop en verouderde bevestiging."""
+"""SCIM profile at the edges: case, discovery, emergency stop and stale confirmation."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from tests.unit.conftest import Registry
 
 
 async def _confirmed_agent(registry: Registry, days: float = 30) -> tuple[str, str, str]:
-    owner = await registry.human(f"mw-{len(registry.tokens)}")
+    owner = await registry.human(f"emp-{len(registry.tokens)}")
     team = await registry.team(f"team-{len(registry.tokens)}", owner)
     agent = await registry.agent(owner, days=days)
     assert (await registry.confirm(agent)).status_code == 200
@@ -23,7 +23,7 @@ def _status(registry: Registry, agent: str) -> tuple[str, str]:
 
 
 async def test_leaver_with_case_variant(registry: Registry) -> None:
-    # RFC 7643 §2.1: attribuutnamen zijn hoofdletterongevoelig; `Active` is `active`.
+    # RFC 7643 section 2.1: attribute names are case insensitive; `Active` is `active`.
     owner, _, agent = await _confirmed_agent(registry)
     operation = [{"op": "replace", "path": "Active", "value": False}]
     reply = await registry.patch(f"/scim/v2/Users/{owner}", "source", operation)
@@ -53,20 +53,20 @@ async def test_attribute_in_two_spellings_denied(registry: Registry) -> None:
 
 
 async def test_emergency_stop_after_leaver_becomes_dominant(registry: Registry) -> None:
-    # Ook bij een al gedeactiveerde agent met een vertrokken eigenaar legt een expliciete
-    # noodstop zich vast, zodat heractivering later niet stilzwijgend kan.
+    # Even on an agent that is already deactivated and whose owner has left, an explicit emergency
+    # stop is recorded, so that a later reactivation cannot happen silently.
     owner, _, agent = await _confirmed_agent(registry)
-    out = [{"op": "replace", "path": "active", "value": False}]
-    await registry.patch(f"/scim/v2/Users/{owner}", "source", out)
-    reply = await registry.patch(f"/scim/v2/Users/{agent}", "administrator", out)
+    disable = [{"op": "replace", "path": "active", "value": False}]
+    await registry.patch(f"/scim/v2/Users/{owner}", "source", disable)
+    reply = await registry.patch(f"/scim/v2/Users/{agent}", "administrator", disable)
     assert reply.status_code == 200, reply.text
     assert _status(registry, agent) == ("deactivated", "disabled_by_administrator")
 
 
 async def test_change_of_expired_agent_is_no_emergency_stop(registry: Registry) -> None:
-    # Effectief verlopen, opgeslagen nog actief: de gelezen `active=false` is geen opdracht.
+    # Effectively expired, stored as active: the `active=false` that was read is no instruction.
     _, _, agent = await _confirmed_agent(registry, days=1)
-    registry.service.clock.zet_forward(timedelta(days=2))
+    registry.service.clock.advance(timedelta(days=2))
     extend = [
         {"op": "replace", "path": f"{URN_AGENT}:expiry_date", "value": "2099-01-01T00:00:00Z"}
     ]
@@ -75,9 +75,9 @@ async def test_change_of_expired_agent_is_no_emergency_stop(registry: Registry) 
     assert _status(registry, agent) != ("deactivated", "disabled_by_administrator")
 
 
-async def test_put_that_read_record_writes_back_switches_not(registry: Registry) -> None:
+async def test_put_that_writes_back_the_read_record_does_not_switch(registry: Registry) -> None:
     _, _, agent = await _confirmed_agent(registry, days=1)
-    registry.service.clock.zet_forward(timedelta(days=2))
+    registry.service.clock.advance(timedelta(days=2))
     record = await registry.record(agent)
     assert record["active"] is False
     reply = await registry.request("PUT", f"/scim/v2/Users/{agent}", "administrator", record)
@@ -85,8 +85,8 @@ async def test_put_that_read_record_writes_back_switches_not(registry: Registry)
     assert _status(registry, agent)[1] != "disabled_by_administrator"
 
 
-async def test_team_change_creates_read_version_invalid(registry: Registry) -> None:
-    # Eigenaar leest de agent terwijl die op bevestiging wacht; daarna wisselt HR zijn teams.
+async def test_team_change_invalidates_the_read_version(registry: Registry) -> None:
+    # The owner reads the agent while it is awaiting confirmation; then HR changes their teams.
     owner = await registry.human("kees")
     await registry.team("work", owner)
     agent = await registry.agent(owner)

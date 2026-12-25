@@ -1,4 +1,4 @@
-"""Grenzen van duren en tijdstippen: buiten het bereik een ValueError (dus `400`), nooit een 500."""
+"""Limits of durations and instants: out of range is a ValueError (so `400`), never a 500."""
 
 from __future__ import annotations
 
@@ -16,18 +16,18 @@ def test_too_long_duration(text: str) -> None:
         parse_duration(text)
 
 
-def test_maximum_duration_is_hundred_year() -> None:
+def test_maximum_duration_is_a_hundred_years() -> None:
     assert parse_duration("P36525D") == MAX_DURATION == timedelta(days=36525)
 
 
 def test_instant_outside_the_date_range() -> None:
-    with pytest.raises(ValueError, match="datumbereik"):
+    with pytest.raises(ValueError, match="date range"):
         parse_timestamp("0001-01-01T00:00:00+01:00")
 
 
-def test_demo_clock_state_maximum_hundred_year_forward() -> None:
+def test_demo_clock_is_at_most_a_hundred_years_ahead() -> None:
     clock = Clock(demo_mode=True)
-    clock.zet_forward(MAX_DURATION)
-    with pytest.raises(ValueError, match="maximaal"):
-        clock.zet_forward(timedelta(seconds=1))
+    clock.advance(MAX_DURATION)
+    with pytest.raises(ValueError, match="at most"):
+        clock.advance(timedelta(seconds=1))
     assert clock.offset == MAX_DURATION

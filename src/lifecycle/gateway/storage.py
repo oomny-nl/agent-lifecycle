@@ -1,4 +1,4 @@
-"""SQLite-opslag van de poort: eenmalige `jti`'s (overleven een herstart) en notities."""
+"""SQLite storage of the gateway: single-use `jti`s (survive a restart) and notes."""
 
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ CREATE TABLE IF NOT EXISTS notes (
 
 
 class GatewayStorage:
-    """Eén verbinding; de poort draait als één proces.
+    """One connection; the gateway runs as one process.
 
     Args:
-        pad: Databasebestand.
+        path: Database file.
     """
 
     def __init__(self, path: Path) -> None:
@@ -32,9 +32,9 @@ class GatewayStorage:
         self._db.executescript(SCHEMA)
 
     def reserve_jti(self, sub: str, jti: str, expires: int) -> bool:
-        """Reserveer `(sub, jti)` atomair; False als die al bestaat (hergebruik).
+        """Reserve `(sub, jti)` atomically; False if it already exists (reuse).
 
-        Verlopen reserveringen worden bij elke aanroep opgeruimd.
+        Expired reservations are cleaned up at every call.
         """
         self._db.execute("DELETE FROM jtis WHERE expires < ?", (int(time.time()),))
         try:
@@ -45,8 +45,8 @@ class GatewayStorage:
             return False
         return True
 
-    def add_note_to(self, case_id: str, text: str, agent: dict[str, Any], timestamp: str) -> int:
-        """Sla een conceptnotitie op namens een agent; geeft het nummer."""
+    def add_note(self, case_id: str, text: str, agent: dict[str, Any], timestamp: str) -> int:
+        """Store a draft note on behalf of an agent; returns its number."""
         cursor = self._db.execute(
             "INSERT INTO notes (case_id, text, agent, agent_name, owner_name, timestamp)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -55,7 +55,7 @@ class GatewayStorage:
         return int(cursor.lastrowid or 0)
 
     def notes(self, case_id: str) -> list[dict[str, Any]]:
-        """Notities van een dossier, op volgorde."""
+        """Notes of a case, in order."""
         rows = self._db.execute(
             "SELECT * FROM notes WHERE case_id = ? ORDER BY number", (case_id,)
         ).fetchall()

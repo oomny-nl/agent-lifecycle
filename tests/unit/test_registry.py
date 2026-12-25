@@ -1,4 +1,4 @@
-"""Register en motor met nep-OpenFGA: fail closed, tijdregels, noodstop en teams."""
+"""Registry and engine with a fake OpenFGA: fail closed, time rules, emergency stop and teams."""
 
 from __future__ import annotations
 
@@ -9,14 +9,14 @@ import pytest
 
 from lifecycle.clock import iso, parse_timestamp
 from lifecycle.fga import Tuple
-from lifecycle.registry.engine import effectief
+from lifecycle.registry.engine import effective
 from lifecycle.registry.scim import AGENT_CONFIGURATION, URN_AGENT
 from tests.unit.conftest import Registry
 
 
 async def _active_agent(registry: Registry, **extra: Any) -> tuple[str, str, str]:
-    """(eigenaar, team, agent) met een bevestigde agent."""
-    owner = await registry.human(f"mw-{len(registry.tokens)}")
+    """(owner, team, agent) with a confirmed agent."""
+    owner = await registry.human(f"emp-{len(registry.tokens)}")
     team = await registry.team(f"team-{len(registry.tokens)}", owner)
     agent = await registry.agent(owner, **extra)
     assert (await registry.confirm(agent)).status_code == 200
@@ -30,8 +30,8 @@ def _ext(record: dict[str, object]) -> dict[str, object]:
 
 
 async def test_confirmation_after_missed_sync_replaces_the_expiry_date(registry: Registry) -> None:
-    # De verlenging viel samen met een OpenFGA-storing: de oude `gebruiker#agent`-tuple bleef
-    # staan. De bevestiging vervangt hem door die met de nieuwe vervaldatum.
+    # The extension coincided with an OpenFGA outage: the old `user#agent` tuple was left behind.
+    # The confirmation replaces it with the one that has the new expiry date.
     _, _, agent = await _active_agent(registry)
     registry.fga.fail = True
     new = iso(registry.service.clock.now() + timedelta(days=60))
@@ -47,7 +47,7 @@ async def test_confirmation_after_missed_sync_replaces_the_expiry_date(registry:
     assert access.expiry_date == registry.saved(agent)["expiry_date"]
 
 
-async def test_confirmation_without_sync_activates_not(registry: Registry) -> None:
+async def test_confirmation_without_sync_does_not_activate(registry: Registry) -> None:
     owner = await registry.human("sanne")
     await registry.team("work", owner)
     agent = await registry.agent(owner)
@@ -60,14 +60,14 @@ async def test_confirmation_without_sync_activates_not(registry: Registry) -> No
     assert not any(t.user == f"agent:{agent}" for t in registry.fga.tuples)
 
 
-async def test_check_cleans_tuples_of_removed_agent_and_caseworker_op(
+async def test_check_removes_tuples_of_removed_agent_and_employee(
     registry: Registry,
 ) -> None:
     owner, team, agent = await _active_agent(registry)
     colleague = await registry.human("colleague")
     await registry.team("second", colleague)
-    case_id = Tuple(f"team:{team}", "team", "case:2026-0142")  # van de poort
-    registry.fga.tuples.add(case_id)
+    case_tuple = Tuple(f"team:{team}", "team", "case:2026-0142")  # belongs to the gateway
+    registry.fga.tuples.add(case_tuple)
     registry.fga.fail = True
     assert (
         await registry.request("DELETE", f"/scim/v2/Users/{agent}", "administrator")
@@ -77,36 +77,36 @@ async def test_check_cleans_tuples_of_removed_agent_and_caseworker_op(
     ).status_code == 204
     registry.fga.fail = False
 
-    def of(id_: str) -> set[Tuple]:
+    def tuples_of(id_: str) -> set[Tuple]:
         return {
             t
             for t in registry.fga.tuples
             if id_ in (t.user.partition(":")[2], t.object.partition(":")[2])
         }
 
-    # De opruiming na de DELETE mislukte; de herbouw per bestaande resource ziet ze niet meer.
-    assert len(of(agent)) == 3
-    assert len(of(colleague)) == 1
+    # The cleanup after the DELETE failed; the rebuild per existing resource no longer sees them.
+    assert len(tuples_of(agent)) == 3
+    assert len(tuples_of(colleague)) == 1
     assert registry.events(agent)[-1] == "tuples_not_synchronized"
-    # De collega had geen agents; ook zijn mislukte opruiming staat in het logboek.
+    # The colleague had no agents; their failed cleanup is in the audit log too.
     assert [
         r["caseworkers"]
         for r in registry.service.storage.audit_log()
         if r.get("event") == "tuples_not_synchronized" and "caseworkers" in r
     ] == [[colleague]]
     await registry.ok("POST", "/admin/check", "administrator")
-    assert not of(agent)
-    assert not of(colleague)
-    assert case_id in registry.fga.tuples
+    assert not tuples_of(agent)
+    assert not tuples_of(colleague)
+    assert case_tuple in registry.fga.tuples
     assert Tuple(f"user:{owner}", "member", f"team:{team}") in registry.fga.tuples
 
 
-async def test_mover_blocks_also_without_openfga(registry: Registry) -> None:
+async def test_mover_blocks_even_without_openfga(registry: Registry) -> None:
     owner, team, agent = await _active_agent(registry)
     registry.fga.fail = True
     remove = [{"op": "remove", "path": f'members[value eq "{owner}"]'}]
     await registry.patch(f"/scim/v2/Groups/{team}", "source", remove)
-    # De blokkering staat in dezelfde transactie als de groepsmutatie, vóór de synchronisatie.
+    # The block is in the same transaction as the group mutation, before the synchronization.
     e = registry.saved(agent)
     assert (e["lifecycleStatus"], e["status_reason"]) == (
         "review_required",
@@ -117,17 +117,17 @@ async def test_mover_blocks_also_without_openfga(registry: Registry) -> None:
     assert group["members"] == []
 
 
-async def test_check_zet_expired(registry: Registry) -> None:
+async def test_check_sets_expired(registry: Registry) -> None:
     _, _, agent = await _active_agent(registry, days=1)
     assert any(t.user == f"agent:{agent}" for t in registry.fga.tuples)
-    registry.service.clock.zet_forward(timedelta(days=2))
+    registry.service.clock.advance(timedelta(days=2))
     expiry_date = parse_timestamp(str(registry.saved(agent)["expiry_date"]))
     transitions = (await registry.ok("POST", "/admin/check", "administrator"))["transitions"]
-    [transition] = [o for o in transitions if o["agent"] == agent]
-    assert (transition["of"], transition["to"], transition["reason"]) == (
+    [transition] = [t for t in transitions if t["agent"] == agent]
+    assert (transition["from_status"], transition["to_status"], transition["reason"]) == (
         "active",
         "expired",
-        "expiry_date_reaches",
+        "expiry_date_reached",
     )
     assert parse_timestamp(transition["since"]) == expiry_date
     e = registry.saved(agent)
@@ -156,23 +156,23 @@ def _agent_record(**ext: object) -> dict[str, object]:
 
 
 def test_review_elapsed_before_check() -> None:
-    next = datetime(2026, 11, 1, tzinfo=UTC)
-    agent = _agent_record(nextReview=iso(next), confirmation_window="P14D")
-    # Een dag na het verstrijken, zonder controlerun: de status volgt uit de tijdregels.
-    e = _ext(effectief(agent, next + timedelta(days=1), "P14D"))
+    next_review = datetime(2026, 11, 1, tzinfo=UTC)
+    agent = _agent_record(nextReview=iso(next_review), confirmation_window="P14D")
+    # One day after the period ended, without a review run: the status follows from the time rules.
+    e = _ext(effective(agent, next_review + timedelta(days=1), "P14D"))
     assert (e["lifecycleStatus"], e["status_reason"]) == (
         "review_required",
         "periodic_review",
     )
-    assert parse_timestamp(str(e["statusSince"])) == next
-    assert parse_timestamp(str(e["confirmation_deadline"])) == next + timedelta(days=14)
-    # De deadline loopt vanaf het verstrijken, niet vanaf het moment van kijken.
-    later = _ext(effectief(agent, next + timedelta(days=14, seconds=1), "P14D"))
+    assert parse_timestamp(str(e["statusSince"])) == next_review
+    assert parse_timestamp(str(e["confirmation_deadline"])) == next_review + timedelta(days=14)
+    # The deadline runs from the end of the period, not from the moment of looking.
+    later = _ext(effective(agent, next_review + timedelta(days=14, seconds=1), "P14D"))
     assert (later["lifecycleStatus"], later["status_reason"]) == (
         "deactivated",
         "not_reviewed",
     )
-    assert parse_timestamp(str(later["statusSince"])) == next + timedelta(days=14)
+    assert parse_timestamp(str(later["statusSince"])) == next_review + timedelta(days=14)
     assert _ext(agent)["lifecycleStatus"] == "active"
 
 
@@ -182,7 +182,7 @@ def test_emergency_stop_dominant_in_time_rules() -> None:
         status_reason="disabled_by_administrator",
         expiry_date="2026-01-01T00:00:00Z",
     )
-    result = effectief(agent, datetime(2027, 1, 1, tzinfo=UTC), "P14D")
+    result = effective(agent, datetime(2027, 1, 1, tzinfo=UTC), "P14D")
     e = _ext(result)
     assert (e["lifecycleStatus"], e["status_reason"]) == (
         "deactivated",
@@ -194,13 +194,13 @@ def test_emergency_stop_dominant_in_time_rules() -> None:
 async def test_emergency_stop_dominant(registry: Registry) -> None:
     owner, team, agent = await _active_agent(registry)
     path = f"/scim/v2/Users/{agent}"
-    out = [{"op": "replace", "path": "active", "value": False}]
-    assert (await registry.patch(path, "administrator", out)).status_code == 200
+    disable = [{"op": "replace", "path": "active", "value": False}]
+    assert (await registry.patch(path, "administrator", disable)).status_code == 200
     new_owner = await registry.human("kees")
     changes = [
-        # Mover van de eigenaar.
+        # The owner changes teams (mover).
         ("source", f"/scim/v2/Groups/{team}", [{"op": "remove", "path": "members"}]),
-        # Eigenaarswissel en nieuwe vervaldatum door de beheerder.
+        # Change of owner and a new expiry date by the administrator.
         (
             "administrator",
             path,
@@ -224,18 +224,18 @@ async def test_emergency_stop_dominant(registry: Registry) -> None:
             ],
         ),
     ]
-    for role, purpose, operations in changes:
-        assert (await registry.patch(purpose, role, operations)).status_code == 200, purpose
+    for role, target, operations in changes:
+        assert (await registry.patch(target, role, operations)).status_code == 200, target
         e = registry.saved(agent)
         assert (e["lifecycleStatus"], e["status_reason"]) == (
             "deactivated",
             "disabled_by_administrator",
-        ), purpose
+        ), target
     assert (await registry.confirm(agent)).status_code == 409
     assert owner != new_owner
 
 
-async def test_confirmation_is_traceable_after_one_later_change(registry: Registry) -> None:
+async def test_confirmation_is_traceable_after_a_later_change(registry: Registry) -> None:
     owner = await registry.human("sanne")
     agent = await registry.agent(owner, permittedTools=["read_case", "add_note"])
     read = await registry.record(agent)
@@ -244,12 +244,12 @@ async def test_confirmation_is_traceable_after_one_later_change(registry: Regist
         f"/scim/v2/Users/{agent}",
         "administrator",
         [
-            {"op": "replace", "path": f"{URN_AGENT}:purpose", "value": "dossiers wijzigen"},
+            {"op": "replace", "path": f"{URN_AGENT}:purpose", "value": "change cases"},
             {"op": "replace", "path": f"{URN_AGENT}:permittedTools", "value": ["read_case"]},
         ],
     )
     assert reply.status_code == 200
-    assert registry.saved(agent)["purpose"] == "dossiers wijzigen"
+    assert registry.saved(agent)["purpose"] == "change cases"
 
     [confirmed] = [
         r
@@ -259,7 +259,7 @@ async def test_confirmation_is_traceable_after_one_later_change(registry: Regist
     e, cfg = _ext(read), registry.service.cfg
     assert confirmed["confirmedVersion"] == read["meta"]["version"]
     assert confirmed["configuration"] == {
-        "purpose": "dossiers samenvatten",
+        "purpose": "summarize cases",
         "expiry_date": e["expiry_date"],
         "permittedTools": ["add_note", "read_case"],
         "publicKey": e["publicKey"],
@@ -269,7 +269,7 @@ async def test_confirmation_is_traceable_after_one_later_change(registry: Regist
     assert set(confirmed["configuration"]) == set(AGENT_CONFIGURATION)
 
 
-async def test_disabled_created_agent_asks_first_the_administrator(
+async def test_agent_created_disabled_needs_the_administrator_first(
     registry: Registry,
 ) -> None:
     owner = await registry.human("sanne")
@@ -283,9 +283,11 @@ async def test_disabled_created_agent_asks_first_the_administrator(
     assert (await registry.confirm(agent)).status_code == 409
     assert registry.saved(agent)["lifecycleStatus"] == "deactivated"
 
-    to = [{"op": "replace", "path": "active", "value": True}]
-    assert (await registry.patch(f"/scim/v2/Users/{agent}", "administrator", to)).status_code == 200
-    assert registry.saved(agent)["status_reason"] == "heractiveerd_by_administrator"
+    enable = [{"op": "replace", "path": "active", "value": True}]
+    assert (
+        await registry.patch(f"/scim/v2/Users/{agent}", "administrator", enable)
+    ).status_code == 200
+    assert registry.saved(agent)["status_reason"] == "reactivated_by_administrator"
     assert (await registry.confirm(agent)).status_code == 200
     assert registry.saved(agent)["lifecycleStatus"] == "active"
 
@@ -294,7 +296,7 @@ async def test_confirmation_synchronizes_teams(registry: Registry) -> None:
     owner = await registry.human("sanne")
     await registry.team("work", owner)
     agent = await registry.agent(owner)
-    # Een mover liet door een fout een tuple op een oud team staan.
+    # Because of an error, a mover left a tuple on an old team behind.
     stale = Tuple(f"user:{owner}", "member", "team:old-team")
     registry.fga.tuples.add(stale)
     assert (await registry.confirm(agent)).status_code == 200
@@ -308,15 +310,15 @@ async def test_confirmation_synchronizes_teams(registry: Registry) -> None:
 
 
 async def _not_reviewed(registry: Registry, check: bool) -> tuple[str, str, str]:
-    """Actieve agent waarvan de bevestigingstermijn na de herbeoordeling al is verstreken.
+    """Active agent whose confirmation window after the review has already ended.
 
-    Opgeslagen staat hij nog op `actief`, effectief is hij `gedeactiveerd`; met `controle` heeft de
-    controle dat al opgeslagen.
+    It is still stored as `active`, but effectively it is `deactivated`; with `check` the review run
+    has already stored that.
     """
     owner, team, agent = await _active_agent(
         registry, reviewPeriod="P1D", confirmation_window="P1D"
     )
-    registry.service.clock.zet_forward(timedelta(days=3))
+    registry.service.clock.advance(timedelta(days=3))
     if check:
         await registry.ok("POST", "/admin/check", "administrator")
     expected = "deactivated" if check else "active"
@@ -330,20 +332,20 @@ def _status(registry: Registry, agent: str) -> tuple[object, object]:
 
 
 @pytest.mark.parametrize("check", [False, True])
-async def test_group_change_reactivates_one_expired_confirmation_not(
+async def test_group_change_does_not_reactivate_an_expired_confirmation(
     registry: Registry, check: bool
 ) -> None:
     owner, team, agent = await _not_reviewed(registry, check)
     remove = [{"op": "remove", "path": f'members[value eq "{owner}"]'}]
     assert (await registry.patch(f"/scim/v2/Groups/{team}", "source", remove)).status_code == 200
     assert _status(registry, agent) == ("deactivated", "not_reviewed")
-    # Ook zonder controle: de opgeslagen overgang neemt de toegangstuples mee.
+    # Without a review run as well: the stored transition takes the access tuples along.
     assert not any(t.user == f"agent:{agent}" for t in registry.fga.tuples)
     assert (await registry.confirm(agent)).status_code == 409
 
 
 @pytest.mark.parametrize("check", [False, True])
-async def test_configuration_change_reactivates_one_expired_confirmation_not(
+async def test_configuration_change_does_not_reactivate_an_expired_confirmation(
     registry: Registry, check: bool
 ) -> None:
     _, _, agent = await _not_reviewed(registry, check)
@@ -356,12 +358,12 @@ async def test_configuration_change_reactivates_one_expired_confirmation_not(
 
 
 @pytest.mark.parametrize("check", [False, True])
-async def test_leaver_late_one_expired_agent_expired(registry: Registry, check: bool) -> None:
+async def test_leaver_leaves_an_expired_agent_expired(registry: Registry, check: bool) -> None:
     owner, _, agent = await _active_agent(registry, days=1)
-    registry.service.clock.zet_forward(timedelta(days=2))
+    registry.service.clock.advance(timedelta(days=2))
     if check:
         await registry.ok("POST", "/admin/check", "administrator")
-    out = [{"op": "replace", "path": "active", "value": False}]
-    assert (await registry.patch(f"/scim/v2/Users/{owner}", "source", out)).status_code == 200
-    assert _status(registry, agent) == ("expired", "expiry_date_reaches")
+    disable = [{"op": "replace", "path": "active", "value": False}]
+    assert (await registry.patch(f"/scim/v2/Users/{owner}", "source", disable)).status_code == 200
+    assert _status(registry, agent) == ("expired", "expiry_date_reached")
     assert not any(t.user == f"agent:{agent}" for t in registry.fga.tuples)

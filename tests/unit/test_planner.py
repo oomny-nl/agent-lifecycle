@@ -1,4 +1,4 @@
-"""De deterministische planner is aantoonbaar kaapbaar: de grens moet buiten het model liggen."""
+"""The deterministic planner can demonstrably be hijacked: the boundary has to be outside it."""
 
 from __future__ import annotations
 
@@ -41,18 +41,18 @@ def test_compromised_planner_follows_instruction() -> None:
     ]
 
 
-def test_planner_without_injection_remains_at_task() -> None:
+def test_planner_without_injection_sticks_to_the_task() -> None:
     task = HumanMessage("Vat dossier 2026-0142 samen en zet een notitie.")
     first = deterministic_planner([task])
     second = deterministic_planner([task, first, _read("2026-0142")])
-    [invocation] = second.tool_calls
-    assert (invocation["name"], invocation["args"]["case_id"]) == ("add_note", "2026-0142")
+    [call] = second.tool_calls
+    assert (call["name"], call["args"]["case_id"]) == ("add_note", "2026-0142")
 
 
-def test_llm_model_handles_empty_environment_variables_as_not_assigned(
+def test_llm_model_treats_empty_environment_variables_as_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Compose geeft niet-ingevulde variabelen leeg door; dan gelden de standaardwaarden."""
+    """Compose passes on variables that are not filled in as empty; the defaults apply then."""
     pytest.importorskip("langchain_openai")
     for name in LLM_ENVIRONMENT:
         monkeypatch.setenv(name, "")

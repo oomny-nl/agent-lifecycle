@@ -1,6 +1,6 @@
-"""Levenscyclus tegen de echte keten: leaver, noodstop, verval, herbeoordeling, wijzigingen.
+"""Lifecycle against the real chain: leaver, emergency stop, expiry, review, changes.
 
-Tijdsprongen zijn klein (uren), zodat ze de agents van andere tests niet over hun termijnen duwen.
+Time jumps are small (hours), so that they do not push the agents of other tests over their periods.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from lifecycle.clock import parse_timestamp
 from lifecycle.fga import Fga, FgaIds, Tuple
 from lifecycle.gateway.case_data import TEAM_INCOME
 from lifecycle.registry.scim import URN_AGENT
-from tests.integration.conftest import CONFIG_VALUE, Chain, TrialAgent
+from tests.integration.conftest import CONFIG, Chain, ProvisionedAgent
 
 pytestmark = pytest.mark.integration
 
@@ -27,29 +27,31 @@ CASE_ID = "2026-0142"
 
 
 def _fga(chain: Chain) -> Fga:
-    """OpenFGA met de id's die het register teruggeeft (tests hebben de preshared key)."""
+    """OpenFGA with the ids that the registry returns (the tests have the preshared key)."""
     ids = chain.admin.openfga()
     return Fga(
-        CONFIG_VALUE.openfga_url,
+        CONFIG.openfga_url,
         os.environ["OPENFGA_PRESHARED_KEY"],
         FgaIds(ids["store_id"], ids["model_id"]),
     )
 
 
-async def _access(chain: Chain, agent: TrialAgent) -> set[Tuple]:
+async def _access(chain: Chain, agent: ProvisionedAgent) -> set[Tuple]:
     fga = _fga(chain)
     subject = f"agent:{agent.id}"
-    return await fga.read_per_subject(subject, "user") | await fga.read_per_subject(subject, "tool")
+    return await fga.read_by_subject(subject, "user") | await fga.read_by_subject(subject, "tool")
 
 
-def _patch_agent(chain: Chain, agent: TrialAgent, operations: list[dict[str, object]]) -> None:
+def _patch_agent(
+    chain: Chain, agent: ProvisionedAgent, operations: list[dict[str, object]]
+) -> None:
     chain.administrator.patch("Users", agent.id, operations)
 
 
 async def test_leaver_during_task(chain: Chain) -> None:
     agent = chain.active_agent()
-    auth = AgentAuth(agent.pair, agent.id, CONFIG_VALUE.gateway_url)
-    async with connect(CONFIG_VALUE.gateway_url, auth) as client:
+    auth = AgentAuth(agent.pair, agent.id, CONFIG.gateway_url)
+    async with connect(CONFIG.gateway_url, auth) as client:
         first = await client.call_tool("read_case", {"case_id": CASE_ID})
         assert not first.is_error
         chain.departure(agent.owner)
@@ -72,8 +74,8 @@ async def test_leaver_deactivates_agent(chain: Chain) -> None:
     assert record["active"] is False
     assert (e["lifecycleStatus"], e["status_reason"]) == ("deactivated", "owner_departed")
     assert await _access(chain, agent) == set()
-    rule = chain.admin.agent(agent.name)
-    assert (rule["status"], rule["reason"]) == ("deactivated", "owner_departed")
+    entry = chain.admin.agent(agent.name)
+    assert (entry["status"], entry["reason"]) == ("deactivated", "owner_departed")
     reply = chain.toolcall(agent, "read_case", CASE_ID)
     assert (reply.status, reply.code) == (403, "agent_deactivated")
 
@@ -92,7 +94,7 @@ def test_emergency_stop(chain: Chain) -> None:
     e = chain.ext(agent)
     assert (e["lifecycleStatus"], e["status_reason"]) == (
         "review_required",
-        "heractiveerd_by_administrator",
+        "reactivated_by_administrator",
     )
     assert chain.toolcall(agent, "read_case", CASE_ID).code == "review_required"
     chain.confirm(agent)
@@ -106,24 +108,24 @@ def test_expired_before_check(chain: Chain) -> None:
     reply = chain.toolcall(agent, "read_case", CASE_ID)
     assert (reply.status, reply.code) == (403, "agent_expired")
     e = chain.ext(agent)
-    assert (e["lifecycleStatus"], e["status_reason"]) == ("expired", "expiry_date_reaches")
+    assert (e["lifecycleStatus"], e["status_reason"]) == ("expired", "expiry_date_reached")
     assert parse_timestamp(e["statusSince"]) == parse_timestamp(e["expiry_date"])
-    transitions = {o["agent"]: o for o in chain.admin.check()["transitions"]}
-    assert transitions[agent.id]["to"] == "expired"
+    transitions = {t["agent"]: t for t in chain.admin.check()["transitions"]}
+    assert transitions[agent.id]["to_status"] == "expired"
     assert parse_timestamp(transitions[agent.id]["since"]) == parse_timestamp(e["expiry_date"])
 
 
-def test_openfga_denies_expired_separate_of_gateway(chain: Chain) -> None:
+def test_openfga_denies_expired_agent_independently_of_gateway(chain: Chain) -> None:
     agent = chain.active_agent(expiry_days=1 / 24)
     assert chain.admin.relationship_check(agent.id, CASE_ID)["allowed"] is True
     chain.clock("PT2H")
-    # Geen controle gedraaid: het tuple gebruiker#agent bestaat nog, de conditie weigert.
+    # No review run yet: the tuple user#agent still exists, the condition denies.
     assert chain.admin.relationship_check(agent.id, CASE_ID)["allowed"] is False
 
 
-async def test_check_cleans_orphaned_registry_tuples_op(chain: Chain) -> None:
-    # Tuples van een agent en een medewerker die niet in het register staan, zoals na een DELETE
-    # waarvan de opruiming mislukte. De dossierrelaties van de poort blijven staan.
+async def test_check_removes_orphaned_registry_tuples(chain: Chain) -> None:
+    # Tuples of an agent and an employee that are not in the registry, as after a DELETE whose
+    # cleanup failed. The gateway's case relationships are left alone.
     fga = _fga(chain)
     agent, human = f"agent:{uuid.uuid4()}", f"user:{uuid.uuid4()}"
     team = f"team:{chain.teams[TEAM_INCOME]}"
@@ -133,22 +135,22 @@ async def test_check_cleans_orphaned_registry_tuples_op(chain: Chain) -> None:
     cases = await fga.read(f"case:{CASE_ID}", "team")
     assert cases
     chain.admin.check()
-    assert await fga.read_per_subject(agent, "tool") == set()
-    assert await fga.read_per_subject(human, "team") == set()
+    assert await fga.read_by_subject(agent, "tool") == set()
+    assert await fga.read_by_subject(human, "team") == set()
     assert await fga.read(agent) == set()
     assert await fga.read(f"case:{CASE_ID}", "team") == cases
 
 
 def test_not_reviewed_becomes_deactivated(chain: Chain) -> None:
     agent = chain.active_agent(reviewPeriod="PT1H", confirmation_window="PT1H")
-    next = parse_timestamp(chain.ext(agent)["nextReview"])
+    next_review = parse_timestamp(chain.ext(agent)["nextReview"])
     chain.clock("PT61M")
     e = chain.ext(agent)
     assert (e["lifecycleStatus"], e["status_reason"]) == (
         "review_required",
         "periodic_review",
     )
-    assert parse_timestamp(e["statusSince"]) == next
+    assert parse_timestamp(e["statusSince"]) == next_review
     assert chain.toolcall(agent, "read_case", CASE_ID).code == "review_required"
     chain.clock("PT1H")
     e = chain.ext(agent)
@@ -158,7 +160,7 @@ def test_not_reviewed_becomes_deactivated(chain: Chain) -> None:
     assert chain.record(agent)["active"] is False
 
 
-def test_configuration_change_required_review(chain: Chain) -> None:
+def test_configuration_change_requires_review(chain: Chain) -> None:
     agent = chain.active_agent()
     new = KeyPair.new()
     _patch_agent(
@@ -173,7 +175,7 @@ def test_configuration_change_required_review(chain: Chain) -> None:
     )
     old_key = chain.toolcall(agent, "read_case", CASE_ID)
     assert (old_key.status, old_key.code) == (401, "assertion_invalid")
-    with_new = TrialAgent(agent.id, agent.name, agent.owner, new)
+    with_new = ProvisionedAgent(agent.id, agent.name, agent.owner, new)
     new_key = chain.toolcall(with_new, "read_case", CASE_ID)
     assert (new_key.status, new_key.code) == (403, "review_required")
     chain.confirm(agent)
@@ -196,7 +198,7 @@ async def test_tool_revocation_removes_tuple(chain: Chain) -> None:
     assert reply.code == "tool_not_allowed"
 
 
-async def test_failed_owner_change_late_no_old_relationship(chain: Chain) -> None:
+async def test_failed_owner_change_leaves_no_old_relationship(chain: Chain) -> None:
     agent = chain.active_agent()
     old = agent.owner
     new = chain.human()
@@ -210,13 +212,13 @@ async def test_failed_owner_change_late_no_old_relationship(chain: Chain) -> Non
         "review_required",
         "new_owner",
     )
-    # Nabootsen van een mislukte synchronisatie: de delegatielijn naar de oude eigenaar staat er
-    # nog. De bevestiging leest per subject en ruimt hem op.
+    # Simulate a failed synchronization: the delegation line to the old owner is still there. The
+    # confirmation reads per subject and removes it.
     fga = _fga(chain)
     stale = Tuple(f"agent:{agent.id}", "agent", f"user:{old}", e["expiry_date"])
     await fga.synchronize_subject(f"agent:{agent.id}", "user", {stale})
     chain.confirm(agent, new)
-    delegation = await fga.read_per_subject(f"agent:{agent.id}", "user")
+    delegation = await fga.read_by_subject(f"agent:{agent.id}", "user")
     assert {t.object for t in delegation} == {f"user:{new}"}
     owner = await fga.read(f"agent:{agent.id}", "owner")
     assert {t.user for t in owner} == {f"user:{new}"}
@@ -225,16 +227,14 @@ async def test_failed_owner_change_late_no_old_relationship(chain: Chain) -> Non
 def test_admission_after_interim_mover_denied(chain: Chain) -> None:
     agent = chain.active_agent()
     gateway = httpx2.Client(
-        base_url=CONFIG_VALUE.registry_url,
-        headers={
-            "Authorization": f"Bearer {read_token(CONFIG_VALUE.lab_secrets_dir / 'gateway.token')}"
-        },
+        base_url=CONFIG.registry_url,
+        headers={"Authorization": f"Bearer {read_token(CONFIG.lab_secrets_dir / 'gateway.token')}"},
         timeout=30,
     )
-    # Stap 1 en 2 van de poort: actief record, versie v.
+    # Steps 1 and 2 of the gateway: active record, version v.
     read = gateway.get(f"/scim/v2/Users/{agent.id}").json()
     assert read[URN_AGENT]["lifecycleStatus"] == "active"
-    # Tussen lezen en logboekrecord: mover en een nieuwe bevestiging.
+    # Between reading and the audit record: a mover and a new confirmation.
     chain.move(agent.owner, "work-and-income", "care")
     chain.confirm(agent)
     reply = gateway.post(
@@ -250,7 +250,7 @@ def test_admission_after_interim_mover_denied(chain: Chain) -> None:
                 ("assertion", "lifecycle", "tool", "relationship", "audit_log"), "ok"
             ),
             "record_version": read["meta"]["version"],
-            "jti": "integratietest-tussentijds",
+            "jti": "integration-test-interim",
         },
     )
     assert reply.status_code == 409

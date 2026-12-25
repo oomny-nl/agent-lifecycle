@@ -1,4 +1,4 @@
-"""Assertie en poortgrenzen tegen de draaiende poort (NHI2, NHI4, NHI9, misvormde verzoeken)."""
+"""Assertion and gateway limits against the running gateway (NHI2, NHI4, NHI9, bad requests)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import jwt
 import pytest
 
 from lifecycle.assertion import ALG, KeyPair
-from tests.integration.conftest import CONFIG_VALUE, Chain, raw
+from tests.integration.conftest import CONFIG, Chain, raw
 
 pytestmark = pytest.mark.integration
 
@@ -26,12 +26,12 @@ TOOLCALL = {
 
 
 def _jwt(pair: KeyPair, sub: str, **claims: Any) -> str:
-    """Handgemaakte assertie: standaardclaims, te overschrijven per test."""
+    """Hand-made assertion: default claims, which a test can override."""
     now = int(time.time())
     base = {
         "iss": sub,
         "sub": sub,
-        "aud": CONFIG_VALUE.gateway_url,
+        "aud": CONFIG.gateway_url,
         "iat": now,
         "exp": now + 60,
         "jti": secrets.token_urlsafe(24),
@@ -41,23 +41,23 @@ def _jwt(pair: KeyPair, sub: str, **claims: Any) -> str:
 
 def test_reused_assertion(chain: Chain) -> None:
     agent = chain.active_agent()
-    assertion = agent.pair.assertion(agent.id, CONFIG_VALUE.gateway_url)
+    assertion = agent.pair.assertion(agent.id, CONFIG.gateway_url)
     assert chain.toolcall(agent, "read_case", CASE_ID, assertion=assertion).status == 200
     second = chain.toolcall(agent, "read_case", CASE_ID, assertion=assertion)
     assert (second.status, second.code) == (401, "assertion_reused")
     [allowed] = chain.tool_records(agent)
     assert allowed["decision"] == "allowed"
-    # De weigering staat in het logboek, maar niet op naam: een niet geverifieerde assertie
-    # wordt aan niemand toegeschreven.
+    # The denial is in the audit log, but not under a name: an unverified assertion is not
+    # attributed to anyone.
     last = [r for r in chain.admin.audit_log() if r["kind"] == "toolcall"][-1]
     assert (last["agent"], last["reason"]) == (None, "assertion_reused")
 
 
 def test_concurrent_same_assertion(chain: Chain) -> None:
     agent = chain.active_agent()
-    head = f"Bearer {agent.pair.assertion(agent.id, CONFIG_VALUE.gateway_url)}"
+    header = f"Bearer {agent.pair.assertion(agent.id, CONFIG.gateway_url)}"
     with ThreadPoolExecutor(max_workers=8) as pool:
-        replies = list(pool.map(lambda _: raw(TOOLCALL, head), range(8)))
+        replies = list(pool.map(lambda _: raw(TOOLCALL, header), range(8)))
     statuses = sorted((a.status, a.code) for a in replies)
     assert statuses == [(200, None)] + [(401, "assertion_reused")] * 7
 
@@ -68,24 +68,24 @@ def test_expired_assertion(chain: Chain) -> None:
     expired = _jwt(agent.pair, agent.id, iat=now - 120, exp=now - 60)
     reply = chain.toolcall(agent, "read_case", CASE_ID, assertion=expired)
     assert (reply.status, reply.code) == (401, "assertion_expired")
-    too_lang = _jwt(agent.pair, agent.id, exp=now + 3600)
-    reply = chain.toolcall(agent, "read_case", CASE_ID, assertion=too_lang)
+    too_long = _jwt(agent.pair, agent.id, exp=now + 3600)
+    reply = chain.toolcall(agent, "read_case", CASE_ID, assertion=too_long)
     assert (reply.status, reply.code) == (401, "assertion_invalid")
 
 
 def test_assertion_with_other_key(chain: Chain) -> None:
     agent_a = chain.active_agent()
     agent_b = chain.active_agent()
-    # Agent B tekent een assertie die zegt dat hij agent A is.
-    false_value = _jwt(agent_b.pair, agent_a.id)
-    reply = chain.toolcall(agent_a, "read_case", CASE_ID, assertion=false_value)
+    # Agent B signs an assertion that says it is agent A.
+    forged = _jwt(agent_b.pair, agent_a.id)
+    reply = chain.toolcall(agent_a, "read_case", CASE_ID, assertion=forged)
     assert (reply.status, reply.code) == (401, "assertion_invalid")
     foreign = _jwt(KeyPair.new(), agent_a.id)
     reply = chain.toolcall(agent_a, "read_case", CASE_ID, assertion=foreign)
     assert (reply.status, reply.code) == (401, "assertion_invalid")
 
 
-def test_assertion_of_unknown_of_human(chain: Chain) -> None:
+def test_assertion_of_unknown_or_human(chain: Chain) -> None:
     pair = KeyPair.new()
     unknown = raw(TOOLCALL, f"Bearer {_jwt(pair, 'unknown-' + secrets.token_hex(4))}")
     assert (unknown.status, unknown.code) == (401, "agent_unknown")
@@ -99,11 +99,11 @@ def test_malformed_request(chain: Chain) -> None:
     assert (without.status, without.code) == (401, "assertion_missing")
     garbage = raw(b"\x00{invalid-json", None)
     assert (garbage.status, garbage.code) == (401, "assertion_missing")
-    unreadable = raw(b"{]", "Bearer geen.jwt.token")
+    unreadable = raw(b"{]", "Bearer not.a.jwt")
     assert (unreadable.status, unreadable.code) == (401, "assertion_invalid")
-    large = json.dumps({**TOOLCALL, "opvulling": "x" * (65 * 1024)}).encode()
+    large = json.dumps({**TOOLCALL, "padding": "x" * (65 * 1024)}).encode()
     too_large = raw(large, None)
     assert too_large.status == 413
-    # De poort leeft nog en verwerkt een normaal verzoek.
+    # The gateway is still alive and handles a normal request.
     agent = chain.active_agent()
     assert chain.toolcall(agent, "read_case", CASE_ID).status == 200

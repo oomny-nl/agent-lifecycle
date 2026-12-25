@@ -1,10 +1,10 @@
-"""Gedeelde hulpmiddelen voor de integratietests tegen de echte keten (OpenFGA, register, poort).
+"""Shared helpers for the integration tests against the real chain (OpenFGA, registry, gateway).
 
-De tests draaien in de container `tests` (netwerken `intern` en `front`, geheimen alleen-lezen) met
-`make integratie`. Elke test maakt eigen medewerkers en agents met een unieke naam; de teams
-`werk-en-inkomen` en `zorg` worden gedeeld, omdat de dossiers van de poort aan die teamnamen
-hangen. De registerklok gaat in sommige tests vooruit; tijden worden daarom altijd vanaf de
-actuele registertijd berekend.
+The tests run in the container `tests` (networks `internal` and `front`, secrets read-only) with
+`make integration`. Each test creates its own employees and agents with a unique name; the teams
+`work-and-income` and `care` are shared, because the gateway's cases are tied to those team names.
+Some tests move the registry clock forward, so times are always computed from the current registry
+time.
 """
 
 from __future__ import annotations
@@ -25,13 +25,13 @@ from lifecycle.config import Settings
 from lifecycle.gateway.case_data import TEAM_CARE, TEAM_INCOME
 from lifecycle.registry.scim import URN_AGENT
 
-CONFIG_VALUE = Settings.from_environment()
+CONFIG = Settings.from_environment()
 ACCEPT = "application/json, text/event-stream"
 
 
 @dataclass(frozen=True)
-class TrialAgent:
-    """Een in de test geprovisioneerde agent met zijn sleutelpaar."""
+class ProvisionedAgent:
+    """An agent provisioned in the test, with its key pair."""
 
     id: str
     name: str
@@ -41,7 +41,7 @@ class TrialAgent:
 
 @dataclass(frozen=True)
 class Reply:
-    """Uitkomst van een rauwe `tools/call` op de poort."""
+    """Outcome of a raw `tools/call` on the gateway."""
 
     status: int
     code: str | None
@@ -49,13 +49,13 @@ class Reply:
 
 
 def unique(prefix: str) -> str:
-    """Unieke `userName`, zodat tests elkaar en de demo niet raken."""
+    """Unique `userName`, so that tests do not touch each other or the demo."""
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 @dataclass
 class Chain:
-    """Clients voor alle rollen, zoals de demoregie ze ook heeft."""
+    """Clients for all roles, as the demo orchestration has them too."""
 
     source: Scim
     administrator: Scim
@@ -63,50 +63,50 @@ class Chain:
     administrator_token: str
     teams: dict[str, str]
 
-    # Tijd en tokens ---------------------------------------------------------------------------
+    # Time and tokens --------------------------------------------------------------------------
 
     def registry_time(self) -> datetime:
-        """De registerklok (met demo-offset)."""
+        """The registry clock (with the demo offset)."""
         return parse_timestamp(self.admin.overview()["timestamp"])
 
     def clock(self, forward: str) -> None:
-        """Zet de registerklok vooruit (`DEMO_CLOCK=1` in de compose-keten)."""
+        """Move the registry clock forward (`DEMO_CLOCK=1` in the Compose chain)."""
         self.admin.clock(forward)
 
     @staticmethod
     def owner_token(owner_id: str) -> str:
-        """Eigenaarstoken uit de geheimenmap, aangemaakt door het register."""
-        return read_token(CONFIG_VALUE.lab_secrets_dir / "owners" / f"{owner_id}.token")
+        """Owner token from the secrets directory, created by the registry."""
+        return read_token(CONFIG.lab_secrets_dir / "owners" / f"{owner_id}.token")
 
-    # Mensen en teams --------------------------------------------------------------------------
+    # People and teams -------------------------------------------------------------------------
 
     def human(self, team: str | None = TEAM_INCOME) -> str:
-        """Maak een medewerker aan (optioneel lid van een team); geeft de SCIM-id."""
-        name = unique("mw")
+        """Create an employee (optionally member of a team); returns the SCIM id."""
+        name = unique("emp")
         user = self.source.create("Users", {"userName": name, "displayName": name.capitalize()})
         if team is not None:
-            self.append_item(team, user["id"])
+            self.add_member(team, user["id"])
         return str(user["id"])
 
-    def append_item(self, team: str, user_id: str) -> None:
-        """Maak een medewerker lid van een team (PATCH add)."""
+    def add_member(self, team: str, user_id: str) -> None:
+        """Make an employee a member of a team (PATCH add)."""
         self.source.patch(
             "Groups",
             self.teams[team],
             [{"op": "add", "path": "members", "value": [{"value": user_id}]}],
         )
 
-    def move(self, user_id: str, of: str, to: str) -> None:
-        """Mover: verwijder uit het ene team en voeg toe aan het andere."""
+    def move(self, user_id: str, old_team: str, new_team: str) -> None:
+        """Mover: remove from one team and add to the other."""
         self.source.patch(
             "Groups",
-            self.teams[of],
+            self.teams[old_team],
             [{"op": "remove", "path": f'members[value eq "{user_id}"]'}],
         )
-        self.append_item(to, user_id)
+        self.add_member(new_team, user_id)
 
     def departure(self, user_id: str) -> None:
-        """Leaver: de bron zet de medewerker op `active=false`."""
+        """Leaver: the source sets the employee to `active=false`."""
         self.source.patch("Users", user_id, [{"op": "replace", "path": "active", "value": False}])
 
     # Agents -----------------------------------------------------------------------------------
@@ -117,8 +117,8 @@ class Chain:
         tools: tuple[str, ...] = ("read_case", "add_note"),
         expiry_days: float = 365,
         **extra: Any,
-    ) -> TrialAgent:
-        """De beheerder provisioneert een agent; het sleutelpaar ontstaat hier."""
+    ) -> ProvisionedAgent:
+        """The administrator provisions an agent; the key pair is created here."""
         pair = KeyPair.new()
         name = unique("agent")
         expiry_date = iso(self.registry_time() + timedelta(days=expiry_days))
@@ -127,7 +127,7 @@ class Chain:
             owner_id,
             pair.public_jwk(),
             {
-                "purpose": f"integratietest {name}",
+                "purpose": f"integration test {name}",
                 "expiry_date": expiry_date,
                 "risk_class": "low",
                 "permittedTools": list(tools),
@@ -135,18 +135,18 @@ class Chain:
             },
         )
         user = self.administrator.create("Users", body)
-        return TrialAgent(str(user["id"]), name, owner_id, pair)
+        return ProvisionedAgent(str(user["id"]), name, owner_id, pair)
 
-    def record(self, agent: TrialAgent) -> dict[str, Any]:
-        """Het SCIM-record met effectieve status (beheerderstoken)."""
+    def record(self, agent: ProvisionedAgent) -> dict[str, Any]:
+        """The SCIM record with the effective status (administrator token)."""
         return self.administrator.fetch("Users", agent.id)
 
-    def ext(self, agent: TrialAgent) -> dict[str, Any]:
-        """De agentextensie van het actuele record."""
+    def ext(self, agent: ProvisionedAgent) -> dict[str, Any]:
+        """The agent extension of the current record."""
         return dict(self.record(agent)[URN_AGENT])
 
-    def confirm(self, agent: TrialAgent, owner_id: str | None = None) -> dict[str, Any]:
-        """De eigenaar (of een andere eigenaar) bevestigt doel en huidige versie."""
+    def confirm(self, agent: ProvisionedAgent, owner_id: str | None = None) -> dict[str, Any]:
+        """The owner (or another owner) confirms the purpose and the current version."""
         record = self.record(agent)
         return self.admin.confirm(
             agent.id,
@@ -155,27 +155,27 @@ class Chain:
             record["meta"]["version"],
         )
 
-    def active_agent(self, team: str = TEAM_INCOME, **extra: Any) -> TrialAgent:
-        """Medewerker in een team met een bevestigde agent."""
+    def active_agent(self, team: str = TEAM_INCOME, **extra: Any) -> ProvisionedAgent:
+        """Employee in a team with a confirmed agent."""
         agent = self.agent(self.human(team), **extra)
         self.confirm(agent)
         return agent
 
-    # Poort ------------------------------------------------------------------------------------
+    # Gateway ----------------------------------------------------------------------------------
 
     def toolcall(
         self,
-        agent: TrialAgent,
+        agent: ProvisionedAgent,
         tool: str,
         case_id: str,
         *,
         assertion: str | None = None,
     ) -> Reply:
-        """Rauwe MCP `tools/call` (stateless streamable HTTP) met een verse of gegeven assertie."""
+        """Raw MCP `tools/call` (stateless streamable HTTP) with a fresh or given assertion."""
         arguments = {"case_id": case_id}
         if tool == "add_note":
-            arguments["text"] = f"integratietest {uuid.uuid4().hex[:6]}"
-        token = assertion or agent.pair.assertion(agent.id, CONFIG_VALUE.gateway_url)
+            arguments["text"] = f"integration test {uuid.uuid4().hex[:6]}"
+        token = assertion or agent.pair.assertion(agent.id, CONFIG.gateway_url)
         return raw(
             {
                 "jsonrpc": "2.0",
@@ -187,8 +187,8 @@ class Chain:
         )
 
     def notes(self, case_id: str) -> list[dict[str, Any]]:
-        """Notities in de vakapplicatie (beheerderstoken op de poort)."""
-        base = CONFIG_VALUE.gateway_url.rsplit("/", 1)[0]
+        """Notes in the case system (administrator token on the gateway)."""
+        base = CONFIG.gateway_url.rsplit("/", 1)[0]
         reply = httpx2.get(
             f"{base}/cases/{case_id}/notes",
             headers={"Authorization": f"Bearer {self.administrator_token}"},
@@ -197,8 +197,8 @@ class Chain:
         reply.raise_for_status()
         return list(reply.json()["notes"])
 
-    def tool_records(self, agent: TrialAgent) -> list[dict[str, Any]]:
-        """Toolcall-records van deze agent in het logboek."""
+    def tool_records(self, agent: ProvisionedAgent) -> list[dict[str, Any]]:
+        """Tool call records of this agent in the audit log."""
         return [
             r
             for r in self.admin.audit_log()
@@ -207,19 +207,19 @@ class Chain:
 
 
 def raw(message: dict[str, Any] | bytes, authorization: str | None) -> Reply:
-    """POST naar de poort; leest de weigeringscode uit `WWW-Authenticate`."""
+    """POST to the gateway; reads the denial code from `WWW-Authenticate`."""
     headers = {"Accept": ACCEPT, "Content-Type": "application/json"}
     if authorization is not None:
         headers["Authorization"] = authorization
     if isinstance(message, bytes):
-        reply = httpx2.post(CONFIG_VALUE.gateway_url, content=message, headers=headers, timeout=30)
+        reply = httpx2.post(CONFIG.gateway_url, content=message, headers=headers, timeout=30)
     else:
-        reply = httpx2.post(CONFIG_VALUE.gateway_url, json=message, headers=headers, timeout=30)
-    code = Denial.out_reply(reply).code if reply.status_code >= 400 else None
+        reply = httpx2.post(CONFIG.gateway_url, json=message, headers=headers, timeout=30)
+    code = Denial.from_reply(reply).code if reply.status_code >= 400 else None
     return Reply(reply.status_code, code, reply.text)
 
 
-def _care_team(source: Scim, name: str) -> str:
+def _ensure_team(source: Scim, name: str) -> str:
     found = source.search("Groups", f'displayName eq "{name}"')
     if found:
         return str(found[0]["id"])
@@ -228,17 +228,17 @@ def _care_team(source: Scim, name: str) -> str:
 
 @pytest.fixture(scope="session")
 def chain() -> Chain:
-    """De keten met de teams van de dossiers; maakt de teams aan als ze nog niet bestaan."""
-    administrator = read_token(CONFIG_VALUE.lab_secrets_dir / "administrator.token")
-    source = Scim(CONFIG_VALUE.scim_url, read_token(CONFIG_VALUE.lab_secrets_dir / "source.token"))
+    """The chain with the teams of the cases; creates the teams if they do not exist yet."""
+    administrator = read_token(CONFIG.lab_secrets_dir / "administrator.token")
+    source = Scim(CONFIG.scim_url, read_token(CONFIG.lab_secrets_dir / "source.token"))
     try:
-        teams = {t: _care_team(source, t) for t in (TEAM_INCOME, TEAM_CARE)}
+        teams = {t: _ensure_team(source, t) for t in (TEAM_INCOME, TEAM_CARE)}
     except AdminError as error:
-        pytest.fail(f"register niet bereikbaar of weigert de bron: {error}")
+        pytest.fail(f"registry is unreachable or refuses the source: {error}")
     return Chain(
         source,
-        Scim(CONFIG_VALUE.scim_url, administrator),
-        Admin(CONFIG_VALUE.registry_url, administrator),
+        Scim(CONFIG.scim_url, administrator),
+        Admin(CONFIG.registry_url, administrator),
         administrator,
         teams,
     )

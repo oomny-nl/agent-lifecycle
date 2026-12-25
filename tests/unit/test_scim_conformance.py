@@ -1,5 +1,5 @@
-"""SCIM 2.0-conformiteit van het profiel (RFC 7643/7644): wat binnen het profiel valt, werkt
-volgens de RFC; wat erbuiten valt, wordt herkenbaar geweigerd en wijzigt niets."""
+"""SCIM 2.0 conformance of the profile (RFC 7643/7644): what is inside the profile works as the RFC
+says; what is outside is recognizably refused and changes nothing."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ async def _users(registry: Registry) -> list[str]:
     return [u["userName"] for u in entries["Resources"]]
 
 
-# Strikt profiel (AL-03) ---------------------------------------------------------------------
+# Strict profile (AL-03) ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -51,25 +51,25 @@ async def test_attribute_outside_profile_denied_and_not_saved(
     assert await _users(registry) == []
 
 
-async def test_null_is_not_granted_and_server_attributes_become_ignored(
+async def test_null_is_unassigned_and_server_attributes_are_ignored(
     registry: Registry,
 ) -> None:
     body = {
         "schemas": ["urn:wrong"],
-        "id": "zelfgekozen",
+        "id": "self-chosen",
         "meta": {"version": 'W/"99"'},
         "userName": "jan",
         "displayName": None,
     }
     user = await registry.ok("POST", USERS, "source", body)
-    assert user["id"] != "zelfgekozen"
+    assert user["id"] != "self-chosen"
     assert user["schemas"] == [URN_USER]
     assert user["meta"]["version"] == 'W/"1"'
     assert "displayName" not in user
 
 
 @pytest.mark.parametrize("field_name", ["userName", "displayName", "externalId", "userType"])
-async def test_text_attribute_must_string_are(registry: Registry, field_name: str) -> None:
+async def test_text_attribute_must_be_a_string(registry: Registry, field_name: str) -> None:
     body: dict[str, Any] = {"userName": "jan", field_name: 42}
     _error(await registry.request("POST", USERS, "source", body), 400, "invalidValue")
 
@@ -79,10 +79,10 @@ async def test_group_with_unknown_attribute_denied(registry: Registry) -> None:
     _error(await registry.request("POST", GROUPS, "source", body), 400, "invalidValue")
 
 
-# Canonieke namen (AL-13) --------------------------------------------------------------------
+# Canonical names (AL-13) --------------------------------------------------------------------
 
 
-async def test_usertype_and_sub_attributes_canonical_saved(registry: Registry) -> None:
+async def test_usertype_and_sub_attributes_stored_in_canonical_form(registry: Registry) -> None:
     owner = await registry.human("kees")
     agent = await registry.agent(owner)
     record = await registry.record(agent)
@@ -109,7 +109,7 @@ async def test_patchop_keys_case_insensitive(registry: Registry) -> None:
     assert [m["value"] for m in group["members"]] == [jan, piet]
 
 
-# Structuur van het PatchOp-bericht (AL-10) --------------------------------------------------
+# Structure of the PatchOp message (AL-10) ---------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -149,15 +149,15 @@ async def test_patch_is_atomic(registry: Registry) -> None:
     assert "displayName" not in await registry.ok("GET", f"{USERS}/{jan}", "source")
 
 
-# Mutability en paden (AL-11) ----------------------------------------------------------------
+# Mutability and paths (AL-11) ---------------------------------------------------------------
 
 
-async def test_remove_active_reactivates_one_leaver_not(registry: Registry) -> None:
+async def test_remove_active_does_not_reactivate_a_leaver(registry: Registry) -> None:
     jan = await registry.human("jan")
-    out = [{"op": "replace", "path": "active", "value": False}]
-    assert (await registry.patch(f"{USERS}/{jan}", "source", out)).status_code == 200
-    gone = [{"op": "remove", "path": "active"}]
-    _error(await registry.patch(f"{USERS}/{jan}", "source", gone), 400, "mutability")
+    disable = [{"op": "replace", "path": "active", "value": False}]
+    assert (await registry.patch(f"{USERS}/{jan}", "source", disable)).status_code == 200
+    removal = [{"op": "remove", "path": "active"}]
+    _error(await registry.patch(f"{USERS}/{jan}", "source", removal), 400, "mutability")
     assert (await registry.ok("GET", f"{USERS}/{jan}", "source"))["active"] is False
 
 
@@ -180,7 +180,7 @@ async def test_required_and_readonly_give_mutability(
     _error(await registry.patch(f"{USERS}/{jan}", "source", [operation]), 400, "mutability")
 
 
-async def test_readonly_with_unchanged_value_may(registry: Registry) -> None:
+async def test_readonly_with_unchanged_value_is_accepted(registry: Registry) -> None:
     jan = await registry.human("jan")
     team = await registry.team("work", jan)
     read = await registry.ok("GET", f"{USERS}/{jan}", "source")
@@ -211,7 +211,7 @@ async def test_readonly_in_the_extension_returns_mutability(
 
 
 @pytest.mark.parametrize("field_name", ["purpose", "owner", "risk_class", "publicKey"])
-async def test_required_extension_attribute_can_not_gone(
+async def test_required_extension_attribute_cannot_be_removed(
     registry: Registry, field_name: str
 ) -> None:
     agent = await registry.agent(await registry.human("kees"))
@@ -220,19 +220,19 @@ async def test_required_extension_attribute_can_not_gone(
 
 
 async def test_extension_path_with_version_number_in_urn(registry: Registry) -> None:
-    # De extensie-URN eindigt op `:1.0`; het pad erna is het attribuut, ook in andere schrijfwijze.
+    # The extension URN ends in `:1.0`; the path after it is the attribute, in any spelling.
     agent = await registry.agent(await registry.human("kees"))
     path = f"{URN_AGENT.upper()}:Purpose"
-    operation = [{"op": "replace", "path": path, "value": "notities voorbereiden"}]
+    operation = [{"op": "replace", "path": path, "value": "prepare notes"}]
     reply = await registry.patch(f"{USERS}/{agent}", "administrator", operation)
     assert reply.status_code == 200, reply.text
-    assert registry.saved(agent)["purpose"] == "notities voorbereiden"
+    assert registry.saved(agent)["purpose"] == "prepare notes"
 
 
 async def test_remove_of_missing_optional_attribute_succeeds(registry: Registry) -> None:
     jan = await registry.human("jan")
-    gone = [{"op": "remove", "path": "externalId"}]
-    assert (await registry.patch(f"{USERS}/{jan}", "source", gone)).status_code == 200
+    removal = [{"op": "remove", "path": "externalId"}]
+    assert (await registry.patch(f"{USERS}/{jan}", "source", removal)).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -250,7 +250,7 @@ async def test_remove_of_missing_optional_attribute_succeeds(registry: Registry)
             },
             "invalidPath",
         ),
-        ({"op": "add", "value": "geen object"}, "invalidValue"),
+        ({"op": "add", "value": "not an object"}, "invalidValue"),
     ],
 )
 async def test_path_outside_profile(
@@ -280,17 +280,17 @@ def _patch(operations: list[dict[str, Any]]) -> dict[str, Any]:
 
 async def test_role_change_is_mutability(registry: Registry) -> None:
     agent = await registry.agent(await registry.human("kees"))
-    body = {"userName": "kees-agent-as_value-human", "userType": "caseworker"}
+    body = {"userName": "kees-agent-as-human", "userType": "caseworker"}
     _error(
         await registry.request("PUT", f"{USERS}/{agent}", "administrator", body), 400, "mutability"
     )
 
 
-# PATCH zonder path: patch en noodstop lezen dezelfde doelen (AL-31, AL-36) ------------------
+# PATCH without path: patch and emergency stop read the same targets (AL-31, AL-36) ----------
 
 
 async def _confirmed_agent(registry: Registry) -> str:
-    owner = await registry.human(f"mw-{len(registry.tokens)}")
+    owner = await registry.human(f"emp-{len(registry.tokens)}")
     await registry.team(f"team-{len(registry.tokens)}", owner)
     agent = await registry.agent(owner)
     assert (await registry.confirm(agent)).status_code == 200
@@ -300,8 +300,10 @@ async def _confirmed_agent(registry: Registry) -> str:
 @pytest.mark.parametrize("key", [f"{URN_USER}:active", f"{URN_USER.upper()}:Active", "ACTIVE"])
 async def test_emergency_stop_without_path_in_each_spelling(registry: Registry, key: str) -> None:
     agent = await _confirmed_agent(registry)
-    out = _patch([{"op": "replace", "value": {key: False}}])
-    assert (await registry.ok("PATCH", f"{USERS}/{agent}", "administrator", out))["active"] is False
+    disable = _patch([{"op": "replace", "value": {key: False}}])
+    assert (await registry.ok("PATCH", f"{USERS}/{agent}", "administrator", disable))[
+        "active"
+    ] is False
     saved = registry.saved(agent)
     assert (saved["lifecycleStatus"], saved["status_reason"]) == (
         "deactivated",
@@ -319,7 +321,7 @@ async def test_emergency_stop_without_path_in_each_spelling(registry: Registry, 
         {URN_AGENT: {"purpose": "a"}, URN_AGENT.upper(): {"risk_class": "high"}},
     ],
 )
-async def test_duplicate_purpose_without_path_is_invalid_value(
+async def test_duplicate_target_without_path_is_invalid_value(
     registry: Registry, value: dict[str, Any]
 ) -> None:
     agent = await _confirmed_agent(registry)
@@ -369,7 +371,7 @@ async def test_filter_outside_profile(registry: Registry, filter_: str) -> None:
     _error(entries, 400, "invalidFilter")
 
 
-# Projectie en paginering (AL-14) ------------------------------------------------------------
+# Projection and pagination (AL-14) ----------------------------------------------------------
 
 
 async def _get(registry: Registry, path: str, **params: str) -> httpx2.Response:
@@ -404,7 +406,7 @@ async def test_invalid_projection_changes_nothing(
     assert await _users(registry) == []
 
 
-async def test_projection_op_write_response(registry: Registry) -> None:
+async def test_projection_on_write_response(registry: Registry) -> None:
     reply = await registry.http.post(
         USERS,
         params={"attributes": "userName"},
@@ -428,8 +430,8 @@ async def test_pagination_boundaries(registry: Registry) -> None:
         await registry.human(name)
     zero = (await _get(registry, USERS, count="-5")).json()
     assert (zero["totalResults"], zero["itemsPerPage"], zero["Resources"]) == (3, 0, [])
-    from_value = (await _get(registry, USERS, startIndex="0", count="2")).json()
-    assert (from_value["startIndex"], [u["userName"] for u in from_value["Resources"]]) == (
+    clamped = (await _get(registry, USERS, startIndex="0", count="2")).json()
+    assert (clamped["startIndex"], [u["userName"] for u in clamped["Resources"]]) == (
         1,
         ["a", "b"],
     )
@@ -477,7 +479,7 @@ async def test_invalid_if_match_changes_nothing(registry: Registry, version: str
     assert "displayName" not in await registry.ok("GET", path, "source")
 
 
-async def test_if_match_entries_with_comma_in_tag_and_empty_elements(registry: Registry) -> None:
+async def test_if_match_list_with_comma_in_tag_and_empty_elements(registry: Registry) -> None:
     jan = await registry.human("jan")
     path = f"{USERS}/{jan}"
     entries = ', "a,b" ,, W/"1",'
@@ -486,22 +488,22 @@ async def test_if_match_entries_with_comma_in_tag_and_empty_elements(registry: R
     ).status_code == 200
 
 
-async def test_if_match_op_group(registry: Registry) -> None:
+async def test_if_match_on_group(registry: Registry) -> None:
     team = await registry.team("work")
     path = f"{GROUPS}/{team}"
     _error(await _with_version(registry, "PUT", path, 'W/"2"', {"displayName": "care"}), 412)
     assert (await registry.ok("GET", path, "source"))["displayName"] == "work"
 
 
-async def test_if_none_match_returns_always_the_current_representation(registry: Registry) -> None:
-    # Bewust niet ondersteund (DESIGN §4.1): afgeleide velden vallen buiten de versie.
+async def test_if_none_match_always_returns_the_current_representation(registry: Registry) -> None:
+    # Not supported on purpose (DESIGN section 4.1): derived fields are outside the version.
     jan = await registry.human("jan")
     headers = {**registry.headers("source"), "If-None-Match": 'W/"1"'}
     reply = await registry.http.get(f"{USERS}/{jan}", headers=headers)
     assert reply.status_code == 200
 
 
-# Discovery en niet-ondersteunde endpoints (AL-16) -------------------------------------------
+# Discovery and unsupported endpoints (AL-16) ------------------------------------------------
 
 
 async def test_discovery_separate_resources_with_absolute_location(registry: Registry) -> None:
@@ -546,10 +548,10 @@ async def test_outside_profile_returns_scim_error(
     assert reply.headers["content-type"].startswith("application/scim+json")
 
 
-# Verwijderde medewerker (AL-17) -------------------------------------------------------------
+# Removed employee (AL-17) -------------------------------------------------------------------
 
 
-async def test_removed_caseworker_disappears_out_groups(registry: Registry) -> None:
+async def test_removed_employee_disappears_from_groups(registry: Registry) -> None:
     jan = await registry.human("jan")
     piet = await registry.human("piet")
     team = await registry.team("work", jan, piet)
@@ -569,7 +571,7 @@ async def test_removed_caseworker_disappears_out_groups(registry: Registry) -> N
     assert not any(t.user == f"user:{jan}" for t in registry.fga.tuples)
 
 
-# Grenzen van tijden en termijnen ------------------------------------------------------------
+# Limits of times and periods ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -581,7 +583,7 @@ async def test_removed_caseworker_disappears_out_groups(registry: Registry) -> N
         {"confirmation_window": 14},
     ],
 )
-async def test_invalid_timestamp_of_period_is_invalid_value(
+async def test_invalid_timestamp_or_period_is_invalid_value(
     registry: Registry, extra: dict[str, Any]
 ) -> None:
     owner = await registry.human("kees")
@@ -590,7 +592,7 @@ async def test_invalid_timestamp_of_period_is_invalid_value(
         owner,
         KeyPair.new().public_jwk(),
         {
-            "purpose": "dossiers samenvatten",
+            "purpose": "summarize cases",
             "expiry_date": "2099-01-01T00:00:00Z",
             "risk_class": "low",
             **extra,
