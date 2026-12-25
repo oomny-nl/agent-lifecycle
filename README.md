@@ -89,7 +89,7 @@ flowchart LR
 | Component | Role |
 |---|---|
 | `registry` | SCIM 2.0 server (RFC 7643/7644) for employees, teams and agents, with an agent schema extension; lifecycle engine; admin API; chained log; owner of the OpenFGA store and model |
-| `openfga` | Relationship-based authorization (`openfga/openfga:v1.22.0`, in-memory, preshared key) |
+| `openfga` | Relationship-based authorization (`openfga/openfga:v1.23.1`, in-memory, preshared key) |
 | `gateway` | MCP gateway in front of the case file API. Five checks per tool call: assertion, lifecycle, tool, relationship, log. It runs the tool only after the log record is written |
 | agent | LangGraph agent with its own ES256 key; identifies itself on every request with a single-use assertion |
 | `lifecycle-admin` | CLI for the application administrator |
@@ -101,7 +101,7 @@ OpenFGA, and OpenFGA also requires a preshared key that only the registry and th
 
 `make demo` runs the live checks and prints an English summary. Use `make demo LANGUAGE=nl`
 for the Dutch summary. Add `SHOW_TRACE=1` for the detailed Dutch trace with API identifiers.
-The archived terminal recording and original Dutch design notes use earlier names.
+The archived terminal recording uses earlier names.
 
 **Upgrading an existing lab?** The Python package is now `lifecycle`.
 The SCIM extension and OpenFGA model use English names. The services are `registry` and `gateway`.
@@ -164,11 +164,11 @@ Use `make demo LANGUAGE=nl SHOW_TRACE=1` for the detailed Dutch trace.
 
 CI runs the same steps plus a secret scan with gitleaks.
 
-## Design and threat model (Dutch)
+## Design and threat model
 
-- [docs/ONTWERP.md](docs/ONTWERP.md): architecture, SCIM profile, lifecycle engine and time
+- [docs/DESIGN.md](docs/DESIGN.md): architecture, SCIM profile, lifecycle engine and time
   rules, OpenFGA model, the gateway's five checks, log and anchor.
-- [docs/DREIGINGSMODEL.md](docs/DREIGINGSMODEL.md): for each risk from the OWASP Top 10 for Agentic
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): for each risk from the OWASP Top 10 for Agentic
   Applications 2026 and the OWASP Non-Human Identities Top 10, the control, the test that proves it
   and what remains open.
 
@@ -192,7 +192,7 @@ agent-delegation.
 
 The registry does not replace an IdP, the agent's key does not rotate, OpenFGA runs in memory and
 the log is tamper-evident, not tamper-proof. Within its relationships a hijacked agent can still
-write nonsense. The full list is in [ONTWERP §7](docs/ONTWERP.md#7-wat-dit-niet-oplost).
+write nonsense. The full list is in [section 7 of the design](docs/DESIGN.md#7-what-this-does-not-solve).
 
 ## Security and license
 

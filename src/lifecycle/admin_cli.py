@@ -1,7 +1,7 @@
-"""`levenscyclus-beheer`: de CLI van de functioneel beheerder (ONTWERP §4.7).
+"""`lifecycle-admin`: de CLI van de functioneel beheerder (DESIGN §4.7).
 
-Subcommando's: `overzicht`, `controle`, `bevestig <agent> --als <eigenaar>`,
-`logboek [--controleer]`, `klok --vooruit <duur>`. Tokens komen uit de geheimenmap.
+Subcommando's: `overview`, `check`, `confirm <agent> --as_value <owner>`,
+`audit_log [--verify]`, `clock --forward <duration>`. Tokens komen uit de geheimenmap.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     confirm = sub.add_parser("confirm", help="bevestig een agent als eigenaar")
     confirm.add_argument("agent", help="userName van de agent")
     confirm.add_argument("--as_value", required=True, metavar="OWNER", help="userName eigenaar")
-    audit_log = sub.add_parser("audit_log", help="alle records; --controleer toetst keten en anker")
+    audit_log = sub.add_parser("audit_log", help="alle records; --verify toetst keten en anker")
     audit_log.add_argument("--verify", action="store_true")
     clock = sub.add_parser("clock", help="demoklok vooruit (alleen met DEMO_CLOCK=1)")
     clock.add_argument("--forward", required=True, metavar="DURATION", help="ISO 8601, bv. P31D")
@@ -80,7 +80,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Startpunt van `levenscyclus-beheer`."""
+    """Startpunt van `lifecycle-admin`."""
     args = _parser().parse_args(argv)
     cfg = Settings.from_environment()
     try:

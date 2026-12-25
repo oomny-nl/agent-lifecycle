@@ -1,6 +1,6 @@
 """Clients voor het register: SCIM-provisioning (bron, beheerder) en de beheer-API.
 
-De beheer-CLI en de demo gebruiken dezelfde functies (ONTWERP §4.7). Alles is synchroon: de
+De beheer-CLI en de demo gebruiken dezelfde functies (DESIGN §4.7). Alles is synchroon: de
 beheerder en HR zijn mensen met een terminal, geen agents.
 """
 

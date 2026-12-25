@@ -37,7 +37,7 @@ productie). Michael Owen Meijer ([Oomny B.V.](https://www.oomny.nl)) trekt dat w
 Deze repo geeft een AI-agent dezelfde identity governance als een medewerker: joiner-mover-leaver,
 recertificering en eigenaarschap. Een nieuwe agent (joiner) wordt via SCIM geprovisioneerd met een
 menselijke eigenaar, een doel, een vervaldatum en een risicoklasse. De eigenaar recertificeert hem
-periodiek en na elke teamwissel; zonder die bevestiging (in de code: herbeoordeling) doet de agent
+periodiek en na elke teamwissel; zonder die bevestiging (in de code: `review_required`) doet de agent
 niets. Wisselt de eigenaar van team (mover), dan volgt de toegang van de agent het nieuwe team.
 Vertrekt de eigenaar (leaver), dan wordt de agent gedeactiveerd en verliest hij zijn toegang; zijn
 registratie en het auditspoor blijven bewaard. Alles wat hij doet en alles wat met hem gebeurt,
@@ -74,12 +74,12 @@ flowchart LR
     HR["HR / IdP<br/>SCIM-client (bron)"] -->|Users, Groups| R
     FB["Functioneel beheerder<br/>CLI"] -->|agents, controle, overzicht| R
     E["Eigenaar<br/>Sanne, Kees"] -->|bevestiging| R
-    R["register<br/>SCIM 2.0 + levenscyclusmotor + logboek"]
-    P["poort<br/>MCP-gateway + dossier-API"]
+    R["registry<br/>SCIM 2.0 + levenscyclusmotor + logboek"]
+    P["gateway<br/>MCP-gateway + dossier-API"]
     A["Agent<br/>LangGraph + MCP-client<br/>eigen sleutel"] -->|"tools/call + agent-assertie"| P
     P -->|GET /scim/v2/Users/id| R
     P -->|POST /audit_log| R
-    subgraph intern["netwerk intern"]
+    subgraph internal["netwerk internal"]
         F[("OpenFGA")]
     end
     R -->|relatietuples, preshared key| F
@@ -90,7 +90,7 @@ flowchart LR
 | Component | Rol |
 |---|---|
 | `registry` | SCIM 2.0-server (RFC 7643/7644) voor medewerkers, teams en agents, met een agentschema-extensie; levenscyclusmotor; beheer-API; geketend logboek; eigenaar van store en model in OpenFGA |
-| `openfga` | Relatiegebaseerde autorisatie (`openfga/openfga:v1.22.0`, in-memory, preshared key) |
+| `openfga` | Relatiegebaseerde autorisatie (`openfga/openfga:v1.23.1`, in-memory, preshared key) |
 | `gateway` | MCP-gateway vóór de dossier-API. Per toolcall vijf controles: assertie, levenscyclus, tool, relatie, logboek. Pas na het logboekrecord voert hij de tool uit |
 | agent | LangGraph-agent met eigen ES256-sleutel; identificeert zich per verzoek met een eenmalige assertie |
 | `lifecycle-admin` | CLI van de functioneel beheerder |
@@ -102,7 +102,7 @@ route naar OpenFGA, en OpenFGA eist bovendien een preshared key die alleen regis
 
 Gebruik `make demo LANGUAGE=nl` voor de Nederlandse samenvatting. Met
 `make demo LANGUAGE=nl SHOW_TRACE=1` zie je ook de technische uitvoer.
-De oudere terminalopname en ontwerpdocumenten gebruiken de oorspronkelijke benamingen.
+De oudere terminalopname gebruikt de oorspronkelijke benamingen.
 
 **Een bestaande demo bijwerken?** Het Python-pakket heet nu `lifecycle`.
 De SCIM-uitbreiding en het OpenFGA-model gebruiken Engelse namen. De diensten heten `registry` en `gateway`.
@@ -167,9 +167,9 @@ CI draait dezelfde stappen plus een geheimenscan met gitleaks.
 
 ## Ontwerp en dreigingsmodel
 
-- [docs/ONTWERP.md](docs/ONTWERP.md): architectuur, SCIM-profiel, levenscyclusmotor en tijdregels,
+- [docs/DESIGN.nl.md](docs/DESIGN.nl.md): architectuur, SCIM-profiel, levenscyclusmotor en tijdregels,
   OpenFGA-model, de vijf controles van de poort, logboek en anker.
-- [docs/DREIGINGSMODEL.md](docs/DREIGINGSMODEL.md): per risico uit de OWASP Top 10 for Agentic
+- [docs/THREAT_MODEL.nl.md](docs/THREAT_MODEL.nl.md): per risico uit de OWASP Top 10 for Agentic
   Applications 2026 en de OWASP Non-Human Identities Top 10 de maatregel, de test die hem bewijst
   en wat open blijft.
 
@@ -193,7 +193,7 @@ agent-delegation.
 
 Het register vervangt geen IdP, de sleutel van de agent roteert niet, OpenFGA draait in-memory en
 het logboek is tamper-evident, niet tamper-proof. Binnen zijn relaties kan een gekaapte agent nog
-onzin schrijven. De volledige lijst staat in [ONTWERP §7](docs/ONTWERP.md#7-wat-dit-niet-oplost).
+onzin schrijven. De volledige lijst staat in [ontwerp §7](docs/DESIGN.nl.md#7-wat-dit-niet-oplost).
 
 ## Beveiliging en licentie
 

@@ -1,4 +1,4 @@
-"""De vijf controles per toolcall (ONTWERP §4.4): assertie, levenscyclus, tool, relatie, logboek.
+"""De vijf controles per toolcall (DESIGN §4.4): assertie, levenscyclus, tool, relatie, logboek.
 
 De eerste weigering bepaalt de reden; overgeslagen stappen staan als `not_executed` in het
 record. Register en OpenFGA onbereikbaar: fail closed. Verlies van de OpenFGA-store: één herstel

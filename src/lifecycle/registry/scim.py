@@ -1,6 +1,6 @@
 """SCIM 2.0-profiel van het register: schema's, filter, PATCH en validatie (RFC 7643/7644).
 
-Bewust beperkt profiel, zie docs/ONTWERP.md §4.1. Alles wat buiten het profiel valt, wordt
+Bewust beperkt profiel, zie docs/DESIGN.md §4.1. Alles wat buiten het profiel valt, wordt
 herkenbaar geweigerd met een SCIM-foutresource.
 """
 

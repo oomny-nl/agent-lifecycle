@@ -75,7 +75,7 @@ class Storage:
         """Eén SQLite-transactie; genest hergebruikt de buitenste.
 
         Logrecords binnen de transactie worden pas na de commit verankerd; de aanroeper krijgt
-        pas succes als commit én ankerwrite zijn geslaagd (ONTWERP §4.6). Een fout, ook een
+        pas succes als commit én ankerwrite zijn geslaagd (DESIGN §4.6). Een fout, ook een
         mislukte commit, rolt de transactie terug en laat haar logrecords vallen.
         """
         if self._in_transaction:
@@ -307,7 +307,7 @@ class Storage:
 
         Elke afwijking weigert te starten, ook een niet-verankerde staart: de keten kan een crash
         tussen commit en ankerwrite niet onderscheiden van een correct gehasht, aangehangen record
-        (ONTWERP §4.6). Het register verankert daarom nooit zelf achteraf.
+        (DESIGN §4.6). Het register verankert daarom nooit zelf achteraf.
 
         Raises:
             LogboekFout: Als keten of anker niet kloppen of records niet verankerd zijn.
@@ -322,7 +322,7 @@ class Storage:
         if outcome.not_anchored:
             raise AuditLogError(
                 f"{outcome.not_anchored} logboekrecord(s) niet verankerd; het register start "
-                "niet tot een beheerder de staart heeft beoordeeld (ONTWERP §4.6)"
+                "niet tot een beheerder de staart heeft beoordeeld (DESIGN §4.6)"
             )
         self._head = (records[-1]["number"], records[-1]["hash"]) if records else None
         return outcome
