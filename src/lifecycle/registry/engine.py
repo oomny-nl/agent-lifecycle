@@ -1,4 +1,4 @@
-"""Levenscyclusmotor: effectieve status, overgangen en tuplesynchronisatie (ONTWERP §4.2, §4.3).
+"""Levenscyclusmotor: effectieve status, overgangen en tuplesynchronisatie (DESIGN §4.2, §4.3).
 
 Consistentiecontract: weg van `actief` worden SCIM-mutatie en de nieuwe status van alle betrokken
 agents in één transactie opgeslagen (`block_*`/`register_item_*`, synchroon) en daarna de relaties
@@ -627,7 +627,7 @@ class Engine:
         return transitions
 
     def verify_admission(self, record: dict[str, Any]) -> str | None:
-        """Definitieve toelating onder het mutatieslot (ONTWERP §4.4 stap 5).
+        """Definitieve toelating onder het mutatieslot (DESIGN §4.4 stap 5).
 
         Returns:
             None als de toelating standhoudt, anders de toelichting bij `state_changed`.

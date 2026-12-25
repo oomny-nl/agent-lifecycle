@@ -93,7 +93,7 @@ def _configuration(url: str, api_token: str, ids: FgaIds | None) -> ClientConfig
 async def care_store(url: str, api_token: str, store_name: str, model: dict[str, Any]) -> FgaIds:
     """Zorg dat de store met deze naam bestaat en een autorisatiemodel heeft; geef de id's terug.
 
-    Het register is eigenaar van store en model (ONTWERP §4.3). Bestaat de store niet (eerste
+    Het register is eigenaar van store en model (DESIGN §4.3). Bestaat de store niet (eerste
     start, of OpenFGA is met zijn in-memory datastore herstart), dan wordt hij aangemaakt en het
     model uit `openfga/model.json` geschreven. Een bestaande store zonder model krijgt het model.
 
@@ -222,7 +222,7 @@ class Fga:
         """Breng alle tuples van `user` op objecttype `objecttype` in de gewenste toestand.
 
         Leest per subject, zodat ook relaties op voormalige objecten (oude eigenaar, ingetrokken
-        tool, verwijderde groep) worden gevonden en verwijderd (ONTWERP §4.3).
+        tool, verwijderde groep) worden gevonden en verwijderd (DESIGN §4.3).
         """
         current = await self.read_per_subject(user, object_type)
         remove = current - desired

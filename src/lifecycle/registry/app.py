@@ -45,7 +45,7 @@ ALWAYS = ("id", "schemas")
 # (§5.6.1). Een opaque tag kan zelf een komma bevatten, dus de lijst wordt als geheel ontleed.
 _ETAG = r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"'
 _ETAG_LIST = re.compile(rf"[ \t,]*{_ETAG}(?:[ \t]*,[ \t,]*{_ETAG})*[ \t,]*")
-# Het toolcall-record van de poort (ONTWERP §4.4 en §4.5); gelijk aan `poort.toegang._record`.
+# Het toolcall-record van de poort (DESIGN §4.4 en §4.6); gelijk aan `gateway.access._record`.
 STEPS = ("assertion", "lifecycle", "tool", "relationship", "audit_log")
 OUTCOMES = ("ok", "denied", "not_executed")
 TOOLCALL_TEXT = (

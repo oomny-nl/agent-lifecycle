@@ -1,7 +1,7 @@
 """Demoregie: vijf scenario's met vertelling, daarna bewijstabel, ketencontrole en manipulatieproef.
 
 De regie speelt alle rollen: HR (de bron), de functioneel beheerder, de eigenaren Sanne en Kees,
-en de agents. Per scenario controleert zij de uitkomsten uit ONTWERP §5; een afwijking eindigt met
+en de agents. Per scenario controleert zij de uitkomsten uit DESIGN §5; een afwijking eindigt met
 foutstatus, zodat `make demo` in CI een echte gate is.
 """
 

@@ -494,7 +494,7 @@ async def test_if_match_op_group(registry: Registry) -> None:
 
 
 async def test_if_none_match_returns_always_the_current_representation(registry: Registry) -> None:
-    # Bewust niet ondersteund (ONTWERP §4.1): afgeleide velden vallen buiten de versie.
+    # Bewust niet ondersteund (DESIGN §4.1): afgeleide velden vallen buiten de versie.
     jan = await registry.human("jan")
     headers = {**registry.headers("source"), "If-None-Match": 'W/"1"'}
     reply = await registry.http.get(f"{USERS}/{jan}", headers=headers)

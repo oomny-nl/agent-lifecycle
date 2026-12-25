@@ -1,4 +1,4 @@
-"""MCP-verbinding van de agent met per verzoek een verse, kortlevende assertie (ONTWERP §4.4).
+"""MCP-verbinding van de agent met per verzoek een verse, kortlevende assertie (DESIGN §4.4).
 
 De agent kent zijn SCIM-id en zijn privésleutel en niets anders: geen token voor het register,
 geen route naar OpenFGA. Elk HTTP-verzoek naar de poort draagt één eigen ES256-assertie met een
