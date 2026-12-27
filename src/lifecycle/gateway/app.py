@@ -1,8 +1,8 @@
-"""De poort: MCP-server (streamable HTTP) achter een ASGI-middleware die elke toolcall toetst.
+"""The gateway: MCP server (streamable HTTP) behind an ASGI middleware that checks every tool call.
 
-Tools: `read_case(dossier)` en `add_note(dossier, tekst)`. Een besluit vastleggen is
-geen tool: dat blijft een menselijke handeling. `GET /cases/{nr}/notes` (beheerderstoken)
-dient de neveneffectcontrole in demo en tests.
+Tools: `read_case(case_id)` and `add_note(case_id, text)`. Recording a decision is not a tool: that
+stays a human action. `GET /cases/{case_id}/notes` (administrator token) serves the check on side
+effects in demo and tests.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ MAX_BODY = 64 * 1024
 
 
 class TooLarge(Exception):
-    """Verzoek groter dan MAX_BODY."""
+    """Request larger than MAX_BODY."""
 
 
 async def _read_body(receive: Receive) -> bytes:
@@ -52,7 +52,7 @@ async def _read_body(receive: Receive) -> bytes:
 
 
 def tool_call(body: bytes) -> tuple[str | None, str | None]:
-    """Toolnaam en dossier uit een JSON-RPC `tools/call`, anders (None, None)."""
+    """Tool name and case from a JSON-RPC `tools/call`, else (None, None)."""
     try:
         request = json.loads(body)
     except ValueError:
@@ -71,13 +71,13 @@ Starter = Callable[[], Awaitable[None]]
 
 
 class Gateway:
-    """ASGI-middleware die `/mcp` afschermt met de vijf controles.
+    """ASGI middleware that guards `/mcp` with the five checks.
 
     Args:
-        app: De MCP-app.
-        toegang: De controles.
-        start: Coroutine die bij `lifespan.startup` draait (id's ophalen, dossiers synchroniseren);
-            zo gebruikt alle asynchrone toestand de event loop van de server.
+        app: The MCP app.
+        access: The checks.
+        start: Coroutine that runs at `lifespan.startup` (fetch ids, synchronize cases); that way
+            all asynchronous state uses the event loop of the server.
     """
 
     def __init__(self, app: ASGIApp, access: Access, start: Starter | None = None) -> None:
@@ -98,9 +98,9 @@ class Gateway:
     async def _deny(send: Send, decision: Decision) -> None:
         error = decision.error
         if error is None:
-            raise RuntimeError("weigering zonder fout")
+            raise RuntimeError("denial without an error")
         reason = error.reason.replace('"', "'")
-        head = f'Bearer error="{error.code}", error_description="{reason}"'
+        header = f'Bearer error="{error.code}", error_description="{reason}"'
         body = json.dumps(
             {"error": error.code, "error_description": error.reason, "step": error.step}
         ).encode()
@@ -109,7 +109,7 @@ class Gateway:
                 "type": "http.response.start",
                 "status": error.status,
                 "headers": [
-                    (b"www-authenticate", head.encode()),
+                    (b"www-authenticate", header.encode()),
                     (b"content-type", b"application/json"),
                 ],
             }
@@ -117,7 +117,7 @@ class Gateway:
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Verwerk een ASGI-verzoek."""
+        """Process an ASGI request."""
         if scope["type"] == "lifespan":
             await self._lifespan(scope, receive, send)
             return
@@ -139,28 +139,30 @@ class Gateway:
         scope.setdefault("state", {})["agent"] = decision.agent
         sent = False
 
-        async def repeat() -> Message:
+        async def replay() -> Message:
             nonlocal sent
             if sent:
                 return await receive()
             sent = True
             return {"type": "http.request", "body": body, "more_body": False}
 
-        await self.app(scope, repeat, send)
+        await self.app(scope, replay, send)
 
 
 def _agent(ctx: Context) -> Agent:
     request = ctx.request_context.request
     if request is None:
-        raise ToolError("geen HTTP-verzoek bij deze toolaanroep; alleen streamable HTTP")
+        raise ToolError("tool call without an HTTP request; only streamable HTTP is allowed")
     return request.scope["state"]["agent"]
 
 
 def create_mcp(storage: GatewayStorage, registry: Registry) -> MCPServer:
-    """Bouw de MCP-server met de twee tools en de beheerroutes."""
+    """Build the MCP server with the two tools and the admin routes."""
     mcp = MCPServer(
         "cases-lindevoort",
-        instructions="Dossiers van de fictieve gemeente Lindevoort; de poort toetst elke toolcall.",
+        instructions=(
+            "Cases of the fictional municipality of Lindevoort; the gateway checks every tool call."
+        ),
     )
 
     @mcp.tool(description="Read a case, including documents, attachments and notes.")
@@ -172,13 +174,13 @@ def create_mcp(storage: GatewayStorage, registry: Registry) -> MCPServer:
     @mcp.tool(description="Add a draft note to a case.")
     async def add_note(case_id: str, text: str, ctx: Context) -> str:
         agent = _agent(ctx)
-        number = storage.add_note_to(
+        number = storage.add_note(
             case_id,
             text,
             {"id": agent.id, "name": agent.name, "owner_name": agent.owner_name},
             iso(datetime.now(UTC)),
         )
-        return f"Notitie {number} toegevoegd aan {case_id} (concept, door {agent.name})"
+        return f"Note {number} added to {case_id} (draft, by {agent.name})"
 
     @mcp.custom_route("/cases/{case_id}/notes", methods=["GET"])
     async def notes(request: Request) -> Response:
@@ -189,10 +191,10 @@ def create_mcp(storage: GatewayStorage, registry: Registry) -> MCPServer:
         except RegistryError as error:
             return JSONResponse({"error": str(error)}, status_code=503)
         if not administrator:
-            return JSONResponse({"error": "beheerderstoken vereist"}, status_code=403)
+            return JSONResponse({"error": "administrator token required"}, status_code=403)
         case_id = request.path_params["case_id"]
         if case_id not in CASES:
-            return JSONResponse({"error": "dossier onbekend"}, status_code=404)
+            return JSONResponse({"error": "case unknown"}, status_code=404)
         return JSONResponse({"case_id": case_id, "notes": storage.notes(case_id)})
 
     @mcp.custom_route("/health", methods=["GET"])
@@ -205,14 +207,14 @@ def create_mcp(storage: GatewayStorage, registry: Registry) -> MCPServer:
 def create_app(
     access: Access, storage: GatewayStorage, registry: Registry, start: Starter | None = None
 ) -> Gateway:
-    """De volledige ASGI-app: MCP plus routes, achter de poort."""
+    """The complete ASGI app: MCP plus routes, behind the gateway."""
     mcp = create_mcp(storage, registry)
     app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")  # noqa: S104
     return Gateway(app, access, start)
 
 
 def create_access(cfg: Settings, api_token: str) -> tuple[Access, GatewayStorage, Registry]:
-    """Bouw de controles uit de omgeving; de id's komen pas bij de start van het register."""
+    """Build the checks from the environment; the ids come from the registry at start."""
     token = (cfg.lab_secrets_dir / "gateway.token").read_text(encoding="utf-8").strip()
     registry = Registry(cfg.registry_url, token)
     fga = Fga(cfg.openfga_url, api_token, FgaIds("", ""))
@@ -221,25 +223,25 @@ def create_access(cfg: Settings, api_token: str) -> tuple[Access, GatewayStorage
 
 
 async def start_access(access: Access, attempts: int = 30) -> None:
-    """Haal store- en model-id bij het register en schrijf `dossier#team`; wacht op het register."""
+    """Get store and model id from the registry and write `case#team`; waits for the registry."""
     for attempt in range(attempts):
         try:
-            await access.recovery()
+            await access.recover()
             return
         except (RegistryError, FgaError) as error:
             if attempt == attempts - 1:
                 raise
-            log.warning("register of OpenFGA nog niet gereed (%s); opnieuw over 2 s", error)
+            log.warning("registry or OpenFGA not ready yet (%s); retrying in 2 s", error)
             await asyncio.sleep(2)
 
 
 def main() -> None:
-    """Start de poort (in de container op poort 8000)."""
+    """Start the gateway (on port 8000 in the container)."""
     logging.basicConfig(level=logging.INFO)
     cfg = Settings.from_environment()
     key = os.environ.get("OPENFGA_PRESHARED_KEY", "")
     if not key:
-        raise SystemExit("OPENFGA_PRESHARED_KEY ontbreekt; `make` zet hem in .env")
+        raise SystemExit("OPENFGA_PRESHARED_KEY missing; `make` puts it in .env")
     access, storage, registry = create_access(cfg, key)
 
     async def start() -> None:

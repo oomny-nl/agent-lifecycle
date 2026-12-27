@@ -1,7 +1,7 @@
-"""`lifecycle-admin`: de CLI van de functioneel beheerder (DESIGN §4.7).
+"""`lifecycle-admin`: the CLI of the application administrator (DESIGN section 4.7).
 
-Subcommando's: `overview`, `check`, `confirm <agent> --as_value <owner>`,
-`audit_log [--verify]`, `clock --forward <duration>`. Tokens komen uit de geheimenmap.
+Subcommands: `overview`, `check`, `confirm <agent> --as <owner>`, `audit_log [--verify]`,
+`clock --forward <duration>`. Tokens come from the secrets directory.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ def _admin(cfg: Settings) -> Admin:
 
 
 def show_overview(overview: dict[str, Any]) -> None:
-    """Toon het agentoverzicht als tabel."""
-    table = Table(title=f"Agents (registertijd {overview['timestamp']})", header_style="bold")
+    """Print the overview of agents as a table."""
+    table = Table(title=f"Agents (registry time {overview['timestamp']})", header_style="bold")
     for column in ("agent", "owner", "teams", "status", "reason", "expiry_date", "deadline"):
         table.add_column(column)
     for a in overview["agents"]:
@@ -43,13 +43,13 @@ def show_overview(overview: dict[str, Any]) -> None:
 
 
 def _confirm(cfg: Settings, admin: Admin, agent_name: str, owner: str) -> None:
-    rule = admin.agent(agent_name)
+    entry = admin.agent(agent_name)
     source = Scim(cfg.scim_url, read_token(cfg.lab_secrets_dir / "administrator.token"))
     people = source.search("Users", f'userName eq "{owner}"')
     if not people:
-        raise AdminError(404, f"eigenaar {owner!r} bestaat niet")
+        raise AdminError(404, f"owner {owner!r} does not exist")
     token = read_token(cfg.lab_secrets_dir / "owners" / f"{people[0]['id']}.token")
-    outcome = admin.confirm(rule["id"], token, rule["purpose"], rule["version"])
+    outcome = admin.confirm(entry["id"], token, entry["purpose"], entry["version"])
     console.print(json.dumps(outcome, ensure_ascii=False, indent=2))
 
 
@@ -59,7 +59,7 @@ def _audit_log(cfg: Settings, admin: Admin, verify: bool) -> None:
         console.print(json.dumps(r, ensure_ascii=False))
     if verify:
         outcome = verify_audit_log(records, cfg.anchor_path)
-        console.print(f"[bold]{len(records)} records; keten en anker: {outcome.reason}[/bold]")
+        console.print(f"[bold]{len(records)} records; chain and anchor: {outcome.reason}[/bold]")
         if not outcome.intact or outcome.not_anchored:
             raise SystemExit(1)
 
@@ -67,20 +67,20 @@ def _audit_log(cfg: Settings, admin: Admin, verify: bool) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lifecycle-admin", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("overview", help="alle agents met effectieve status")
-    sub.add_parser("check", help="statussen persistent maken, tuples herbouwen")
-    confirm = sub.add_parser("confirm", help="bevestig een agent als eigenaar")
-    confirm.add_argument("agent", help="userName van de agent")
-    confirm.add_argument("--as_value", required=True, metavar="OWNER", help="userName eigenaar")
-    audit_log = sub.add_parser("audit_log", help="alle records; --verify toetst keten en anker")
+    sub.add_parser("overview", help="all agents with their effective status")
+    sub.add_parser("check", help="persist statuses, rebuild tuples")
+    confirm = sub.add_parser("confirm", help="confirm an agent as its owner")
+    confirm.add_argument("agent", help="userName of the agent")
+    confirm.add_argument("--as", dest="owner", required=True, help="userName of the owner")
+    audit_log = sub.add_parser("audit_log", help="all records; --verify checks chain and anchor")
     audit_log.add_argument("--verify", action="store_true")
-    clock = sub.add_parser("clock", help="demoklok vooruit (alleen met DEMO_CLOCK=1)")
-    clock.add_argument("--forward", required=True, metavar="DURATION", help="ISO 8601, bv. P31D")
+    clock = sub.add_parser("clock", help="advance the demo clock (only with DEMO_CLOCK=1)")
+    clock.add_argument("--forward", required=True, metavar="DURATION", help="ISO 8601, e.g. P31D")
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Startpunt van `lifecycle-admin`."""
+    """Entry point of `lifecycle-admin`."""
     args = _parser().parse_args(argv)
     cfg = Settings.from_environment()
     try:
@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "check":
             console.print(json.dumps(admin.check(), ensure_ascii=False, indent=2))
         elif args.command == "confirm":
-            _confirm(cfg, admin, args.agent, args.as_value)
+            _confirm(cfg, admin, args.agent, args.owner)
         elif args.command == "audit_log":
             _audit_log(cfg, admin, args.verify)
         elif args.command == "clock":

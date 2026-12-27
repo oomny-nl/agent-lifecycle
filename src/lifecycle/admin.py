@@ -1,7 +1,7 @@
-"""Clients voor het register: SCIM-provisioning (bron, beheerder) en de beheer-API.
+"""Clients for the registry: SCIM provisioning (source, administrator) and the admin API.
 
-De beheer-CLI en de demo gebruiken dezelfde functies (DESIGN §4.7). Alles is synchroon: de
-beheerder en HR zijn mensen met een terminal, geen agents.
+The admin CLI and the demo use the same functions (DESIGN section 4.7). Everything is synchronous:
+the administrator and HR are people with a terminal, not agents.
 """
 
 from __future__ import annotations
@@ -18,11 +18,11 @@ TIMEOUT = 30
 
 
 class AdminError(Exception):
-    """Het register wees een verzoek af of is onbereikbaar.
+    """The registry rejected a request or is unreachable.
 
     Attributes:
-        status: HTTP-status (0 bij een verbindingsfout).
-        detail: Tekst van het register.
+        status: HTTP status (0 for a connection error).
+        detail: Text from the registry.
     """
 
     def __init__(self, status: int, detail: str) -> None:
@@ -43,23 +43,23 @@ def _verify(reply: httpx2.Response) -> dict[str, Any]:
 
 
 def read_token(path: Path) -> str:
-    """Lees een token uit de geheimenmap.
+    """Read a token from the secrets directory.
 
     Raises:
-        BeheerFout: Als het bestand ontbreekt (het register maakt het bij de eerste start).
+        AdminError: If the file is missing (the registry creates it on first start).
     """
     try:
         return path.read_text(encoding="utf-8").strip()
     except OSError as error:
-        raise AdminError(0, f"token {path} niet leesbaar: {error}") from error
+        raise AdminError(0, f"cannot read token {path}: {error}") from error
 
 
 class Scim:
-    """SCIM-client voor één principal (bron of beheerder).
+    """SCIM client for one principal (source or administrator).
 
     Args:
-        scim_url: Basis van de SCIM-endpoints (`.../scim/v2`).
-        token: Bearer-token van de principal.
+        scim_url: Base of the SCIM endpoints (`.../scim/v2`).
+        token: Bearer token of the principal.
     """
 
     def __init__(self, scim_url: str, token: str) -> None:
@@ -70,48 +70,48 @@ class Scim:
         )
 
     def create(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
-        """`POST /Users` of `POST /Groups`."""
+        """`POST /Users` or `POST /Groups`."""
         return _verify(self._http.post(f"/{kind}", json=body))
 
     def fetch(self, kind: str, id_: str) -> dict[str, Any]:
-        """`GET /{soort}/{id}`."""
+        """`GET /{kind}/{id}`."""
         return _verify(self._http.get(f"/{kind}/{id_}"))
 
     def all(self, kind: str) -> list[dict[str, Any]]:
-        """`GET /{soort}`; geeft alle resources (eerste pagina van 200)."""
+        """`GET /{kind}`; returns all resources (first page of 200)."""
         entries = _verify(self._http.get(f"/{kind}", params={"count": 200}))
         return list(entries.get("Resources", []))
 
     def search(self, kind: str, filter_: str) -> list[dict[str, Any]]:
-        """`GET /{soort}?filter=...`; geeft de resources."""
+        """`GET /{kind}?filter=...`; returns the resources."""
         entries = _verify(self._http.get(f"/{kind}", params={"filter": filter_}))
         return list(entries.get("Resources", []))
 
     def patch(self, kind: str, id_: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
-        """`PATCH /{soort}/{id}` met een PatchOp."""
+        """`PATCH /{kind}/{id}` with a PatchOp."""
         body = {"schemas": [URN_PATCH], "Operations": operations}
         return _verify(self._http.patch(f"/{kind}/{id_}", json=body))
 
     def replace(self, kind: str, id_: str, body: dict[str, Any]) -> dict[str, Any]:
-        """`PUT /{soort}/{id}`."""
+        """`PUT /{kind}/{id}`."""
         return _verify(self._http.put(f"/{kind}/{id_}", json=body))
 
     def remove(self, kind: str, id_: str) -> None:
-        """`DELETE /{soort}/{id}`."""
+        """`DELETE /{kind}/{id}`."""
         _verify(self._http.delete(f"/{kind}/{id_}"))
 
 
 def agent_resource(
     name: str, owner_id: str, public_jwk: str, extension: dict[str, Any]
 ) -> dict[str, Any]:
-    """Bouw het SCIM-record van een agent voor `POST /Users` door de beheerder.
+    """Build the SCIM record of an agent for `POST /Users` by the administrator.
 
     Args:
-        naam: `userName` (ook `displayName`).
-        owner_id: SCIM-id van de menselijke eigenaar.
-        public_jwk: Publieke sleutel als JWK-JSON.
-        extensie: Overige extensieattributen (`doel`, `vervaldatum`, `risicoklasse`,
-            `toegestaneTools`, optioneel termijnen).
+        name: `userName` (also `displayName`).
+        owner_id: SCIM id of the human owner.
+        public_jwk: Public key as JWK JSON.
+        extension: Other extension attributes (`purpose`, `expiry_date`, `risk_class`,
+            `permittedTools`, optionally the periods).
     """
     return {
         "userName": name,
@@ -126,11 +126,11 @@ def agent_resource(
 
 
 class Admin:
-    """Client voor de beheer-API met het beheerderstoken.
+    """Client for the admin API with the administrator token.
 
     Args:
-        registry_url: Basis-URL van het register.
-        token: Beheerderstoken.
+        registry_url: Base URL of the registry.
+        token: Administrator token.
     """
 
     def __init__(self, registry_url: str, token: str) -> None:
@@ -140,28 +140,28 @@ class Admin:
         )
 
     def overview(self) -> dict[str, Any]:
-        """`GET /admin/agents`: registertijd en één regel per agent."""
+        """`GET /admin/agents`: registry time and one entry per agent."""
         return _verify(self._http.get("/admin/agents"))
 
     def agent(self, name: str) -> dict[str, Any]:
-        """De overzichtsregel van één agent op `userName`.
+        """The overview entry of one agent, by `userName`.
 
         Raises:
-            BeheerFout: Als de agent niet bestaat.
+            AdminError: If the agent does not exist.
         """
-        for rule in self.overview()["agents"]:
-            if rule["agent"] == name:
-                return rule
-        raise AdminError(404, f"agent {name!r} staat niet in het register")
+        for entry in self.overview()["agents"]:
+            if entry["agent"] == name:
+                return entry
+        raise AdminError(404, f"agent {name!r} is not in the registry")
 
     def check(self) -> dict[str, Any]:
-        """`POST /admin/check`: maakt statussen persistent en herbouwt de tuples."""
+        """`POST /admin/check`: persists the statuses and rebuilds the tuples."""
         return _verify(self._http.post("/admin/check"))
 
     def relationship_check(
         self, agent_id: str, case_id: str, relationship: str = "read"
     ) -> dict[str, Any]:
-        """`GET /admin/agents/{id}/relationship_check`: OpenFGA rechtstreeks, zonder de poort."""
+        """`GET /admin/agents/{id}/relationship_check`: asks OpenFGA directly, not the gateway."""
         return _verify(
             self._http.get(
                 f"/admin/agents/{agent_id}/relationship_check",
@@ -170,21 +170,21 @@ class Admin:
         )
 
     def audit_log(self) -> list[dict[str, Any]]:
-        """`GET /audit_log`: alle records."""
+        """`GET /audit_log`: all records."""
         return list(_verify(self._http.get("/audit_log"))["records"])
 
     def clock(self, forward: str) -> dict[str, Any]:
-        """`POST /admin/clock` (alleen met `DEMO_CLOCK=1`)."""
+        """`POST /admin/clock` (only with `DEMO_CLOCK=1`)."""
         return _verify(self._http.post("/admin/clock", json={"forward": forward}))
 
     def openfga(self) -> dict[str, Any]:
-        """`GET /openfga`: store- en model-id (herstelt ze zo nodig)."""
+        """`GET /openfga`: store and model id (restores them if needed)."""
         return _verify(self._http.get("/openfga"))
 
     def confirm(
         self, agent_id: str, owner_token: str, purpose: str, version: str
     ) -> dict[str, Any]:
-        """`POST /admin/agents/{id}/confirmation` met het token van de eigenaar."""
+        """`POST /admin/agents/{id}/confirmation` with the owner's token."""
         reply = httpx2.post(
             f"{self._base}/admin/agents/{agent_id}/confirmation",
             headers={"Authorization": f"Bearer {owner_token}"},
@@ -195,5 +195,5 @@ class Admin:
 
 
 def verify_audit_log(records: list[dict[str, Any]], anchor_path: Path) -> ChainCheck:
-    """Controleer de keten uit `GET /audit_log` tegen het ankerbestand."""
+    """Verify the chain from `GET /audit_log` against the anchor file."""
     return verify_against_anchor(records, read_anchor(anchor_path))

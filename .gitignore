@@ -8,14 +8,14 @@ __pycache__/
 dist/
 build/
 
-# Lokale geheimen en runtime-data: nooit committen
+# Local secrets and runtime data: never commit
 .env
 lab_secrets/
 data/
 *.pem
 *.key
 
-# Tekstuitvoer van make opname (controle, geen bron)
+# Text output of make recording (a check, not a source)
 demo/recording.txt
 
 # OS

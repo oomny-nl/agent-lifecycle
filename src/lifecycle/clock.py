@@ -1,4 +1,4 @@
-"""Registerklok: echte tijd plus een offset die alleen in demostand vooruit kan.
+"""Registry clock: real time plus an offset that can only advance in demo mode.
 
 The lifecycle, OpenFGA conditions and audit entries use the same test clock.
 Agent assertions use wall time.
@@ -12,31 +12,31 @@ from lifecycle.duration import MAX_DURATION
 
 
 def parse_timestamp(text: str) -> datetime:
-    """Zet een SCIM/ISO 8601-dateTime om in een tijdzonebewuste `datetime` (UTC).
+    """Convert a SCIM/ISO 8601 dateTime to a timezone-aware `datetime` (UTC).
 
     Raises:
-        ValueError: Bij een onleesbare of tijdzoneloze waarde, of een tijdstip dat in UTC buiten
-            het bereik van `datetime` valt.
+        ValueError: For a value that is unreadable or has no time zone, or an instant that falls
+            outside the range of `datetime` in UTC.
     """
     value = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if value.tzinfo is None:
-        raise ValueError(f"tijdstip {text!r} heeft geen tijdzone; gebruik bijvoorbeeld ...Z")
+        raise ValueError(f"timestamp {text!r} has no time zone; use for example ...Z")
     try:
         return value.astimezone(UTC)
     except OverflowError as error:
-        raise ValueError(f"tijdstip {text!r} valt in UTC buiten het datumbereik") from error
+        raise ValueError(f"timestamp {text!r} is outside the date range in UTC") from error
 
 
 def iso(timestamp: datetime) -> str:
-    """Tijd als ISO 8601 in UTC met `Z`, op milliseconden."""
+    """Time as ISO 8601 in UTC with `Z`, in milliseconds."""
     return timestamp.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class Clock:
-    """Klok met een vooruit te zetten offset.
+    """Clock with an offset that can be advanced.
 
     Args:
-        demostand: Alleen dan mag de offset veranderen.
+        demo_mode: Only then may the offset change.
     """
 
     def __init__(self, demo_mode: bool = False) -> None:
@@ -45,38 +45,38 @@ class Clock:
 
     @property
     def offset(self) -> timedelta:
-        """Huidige offset ten opzichte van de echte tijd."""
+        """Current offset from real time."""
         return self._offset
 
     def now(self) -> datetime:
-        """Registertijd (UTC)."""
+        """Registry time (UTC)."""
         return datetime.now(UTC) + self._offset
 
-    def recovery(self, offset: timedelta) -> None:
-        """Zet de offset terug na een herstart, zodat de registertijd niet terugspringt.
+    def restore(self, offset: timedelta) -> None:
+        """Restore the offset after a restart, so that registry time does not jump back.
 
         Raises:
-            PermissionError: Bij een offset buiten de demostand.
+            PermissionError: For an offset outside demo mode.
         """
         if offset and not self.demo_mode:
             raise PermissionError(
-                "het logboek bevat demoklokstappen, maar DEMO_CLOCK staat uit; start met "
-                "DEMO_CLOCK=1 of met een leeg register"
+                "the audit log contains demo clock steps, but DEMO_CLOCK is off; start with "
+                "DEMO_CLOCK=1 or with an empty registry"
             )
         self._offset = offset
 
-    def zet_forward(self, duration: timedelta) -> datetime:
-        """Zet de klok vooruit; nooit terug.
+    def advance(self, duration: timedelta) -> datetime:
+        """Advance the clock; never back.
 
         Raises:
-            PermissionError: Buiten de demostand.
-            ValueError: Bij een duur van nul of negatief, of een totale offset boven 100 jaar.
+            PermissionError: Outside demo mode.
+            ValueError: For a zero or negative duration, or a total offset above 100 years.
         """
         if not self.demo_mode:
-            raise PermissionError("de registerklok kan alleen met DEMO_CLOCK=1 worden verzet")
+            raise PermissionError("the registry clock can only be changed with DEMO_CLOCK=1")
         if duration <= timedelta(0):
-            raise ValueError("de klok gaat alleen vooruit")
+            raise ValueError("the clock only moves forward")
         if self._offset + duration > MAX_DURATION:
-            raise ValueError(f"de demoklok staat maximaal {MAX_DURATION.days} dagen vooruit")
+            raise ValueError(f"the demo clock can be at most {MAX_DURATION.days} days ahead")
         self._offset += duration
         return self.now()

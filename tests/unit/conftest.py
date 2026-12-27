@@ -1,8 +1,8 @@
-"""Gedeelde hulpmiddelen voor de unittests.
+"""Shared helpers for the unit tests.
 
-Alleen de externe grenzen zijn vervangen: OpenFGA door `NepFga` (in-memory tuples onder de echte
-synchronisatielogica van `Fga`) en HTTP naar het register door een `MockTransport`. Register,
-motor, opslag, logboek en poort draaien echt, met SQLite en anker in `tmp_path`.
+Only the external boundaries are replaced: OpenFGA by `FakeFga` (in-memory tuples under the real
+synchronization logic of `Fga`) and HTTP to the registry by a `MockTransport`. Registry, engine,
+storage, audit log and gateway are real, with SQLite and anchor in `tmp_path`.
 """
 
 from __future__ import annotations
@@ -33,12 +33,12 @@ MODEL = Path(__file__).resolve().parents[2] / "openfga" / "model.json"
 
 
 def _keys(tuples: set[Tuple]) -> set[tuple[str, str, str]]:
-    """De sleutels waarop OpenFGA dubbele tuples herkent: zonder conditie."""
+    """The keys by which OpenFGA recognizes duplicate tuples: without condition."""
     return {(t.user, t.relation, t.object) for t in tuples}
 
 
 class FakeFga(Fga):
-    """OpenFGA als in-memory tuples; `faal` maakt OpenFGA onbereikbaar."""
+    """OpenFGA as in-memory tuples; `fail` makes OpenFGA unreachable."""
 
     def __init__(self) -> None:
         super().__init__("http://openfga.test", "key", FgaIds("store", "model"))
@@ -49,13 +49,13 @@ class FakeFga(Fga):
 
     def _boundary(self) -> None:
         if self.fail:
-            raise FgaError("OpenFGA onbereikbaar (test)")
+            raise FgaError("OpenFGA unreachable (test)")
 
     async def _read(self, key: ReadRequestTupleKey) -> set[Tuple]:
-        """Zoals de Read-API: zonder object (en dus zonder tuple key) de hele store.
+        """Like the Read API: without an object (and so without a tuple key) the whole store.
 
-        Zoals een netwerkaanroep: de server leest nu, het antwoord komt een beurt later. Zo
-        kunnen gelijktijdige verzoeken elkaar tussen lezen en schrijven inhalen.
+        Like a network call: the server reads now, the answer comes one turn later. That lets
+        concurrent requests overtake each other between reading and writing.
         """
         self._boundary()
         obj = key.object
@@ -72,19 +72,19 @@ class FakeFga(Fga):
         return read
 
     async def _write(self, add: set[Tuple], remove: set[Tuple]) -> None:
-        """Zoals de Write-API (`openfga/pkg/server/commands/write.go`): hoogstens
-        `MAX_PER_WRITE` tuples, geen sleutel dubbel in één write, en met de standaard
-        `on_duplicate`/`on_missing` = `error` faalt de hele write op een bestaande tuple of een
-        ontbrekende delete. Een sleutel is (user, relatie, object), zonder conditie."""
+        """Like the Write API (`openfga/pkg/server/commands/write.go`): at most `MAX_PER_WRITE`
+        tuples, no key twice in one write, and with the default `on_duplicate`/`on_missing` =
+        `error` the whole write fails on an existing tuple or a missing delete. A key is (user,
+        relation, object), without condition."""
         self._boundary()
         if len(add) + len(remove) > MAX_PER_WRITE:
-            raise FgaError("OpenFGA-write mislukt: meer dan maxTuplesPerWrite (test)")
+            raise FgaError("OpenFGA write failed: more than maxTuplesPerWrite (test)")
         if _keys(add) & _keys(remove):
-            raise FgaError("OpenFGA-write mislukt: DuplicateTupleInWrite (test)")
+            raise FgaError("OpenFGA write failed: DuplicateTupleInWrite (test)")
         if _keys(add) & _keys(self.tuples):
-            raise FgaError("OpenFGA-write mislukt: tuple bestaat al (test)")
+            raise FgaError("OpenFGA write failed: tuple already exists (test)")
         if not remove <= self.tuples:
-            raise FgaError("OpenFGA-write mislukt: tuple bestaat niet (test)")
+            raise FgaError("OpenFGA write failed: tuple does not exist (test)")
         self.tuples = (self.tuples - remove) | add
 
     async def check(
@@ -96,7 +96,7 @@ class FakeFga(Fga):
 
 
 def settings(tmp_path: Path) -> Settings:
-    """Instellingen met alle paden in `tmp_path`."""
+    """Settings with all paths in `tmp_path`."""
     return Settings(
         registry_url="http://registry.test",
         gateway_url="http://gateway.test/mcp",
@@ -110,7 +110,7 @@ def settings(tmp_path: Path) -> Settings:
 
 @dataclass
 class Registry:
-    """Het echte register achter ASGI, met een nep-OpenFGA en tokens per rol."""
+    """The real registry behind ASGI, with a fake OpenFGA and a token per role."""
 
     service: Service
     fga: FakeFga
@@ -119,7 +119,7 @@ class Registry:
 
     @property
     def engine(self) -> Engine:
-        return self.service.m
+        return self.service.live_engine
 
     def headers(self, role: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.tokens[role]}"}
@@ -165,7 +165,7 @@ class Registry:
             owner,
             KeyPair.new().public_jwk(),
             {
-                "purpose": "dossiers samenvatten",
+                "purpose": "summarize cases",
                 "expiry_date": iso(self.service.clock.now() + timedelta(days=days)),
                 "risk_class": "low",
                 "permittedTools": ["read_case"],
@@ -190,7 +190,7 @@ class Registry:
         )
 
     def saved(self, id_: str) -> dict[str, Any]:
-        """Opgeslagen (niet effectief berekende) extensie."""
+        """Stored extension (not the computed effective status)."""
         resource = self.service.storage.fetch("User", id_)
         assert resource is not None
         return dict(resource[URN_AGENT])
@@ -204,14 +204,14 @@ class Registry:
 
 
 class FakeService(Service):
-    """Dienst waarvan `care_store` (HTTP naar OpenFGA) de id's van de nep-OpenFGA geeft."""
+    """Service whose `ensure_store` (HTTP to OpenFGA) returns the ids of the fake OpenFGA."""
 
-    async def _care_ids(self) -> FgaIds:
-        return self.f.ids
+    async def _ensure_ids(self) -> FgaIds:
+        return self.live_fga.ids
 
 
 def build_service(tmp_path: Path, fga: FakeFga) -> Service:
-    """Dienst zoals `Dienst.start` hem opzet, maar met de nep-OpenFGA en een demoklok."""
+    """Service as `Service.start` sets it up, but with the fake OpenFGA and a demo clock."""
     cfg = settings(tmp_path)
     storage = Storage(cfg.db_path, cfg.anchor_path, cfg.registry_url)
     storage.verify_at_start()
@@ -228,9 +228,7 @@ async def registry(tmp_path: Path) -> AsyncIterator[Registry]:
     fga = FakeFga()
     service = build_service(tmp_path, fga)
     tokens = {
-        role: service.storage.token_before(
-            role, None, service.cfg.lab_secrets_dir / f"{role}.token"
-        )
+        role: service.storage.token_for(role, None, service.cfg.lab_secrets_dir / f"{role}.token")
         for role in ("source", "administrator", "gateway")
     }
     transport = httpx2.ASGITransport(app=create_app(service))

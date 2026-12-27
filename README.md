@@ -180,7 +180,7 @@ per task: an employee gives an agent a short-lived, bound token for a single cas
 | | agent-delegation | agent-lifecycle |
 |---|---|---|
 | Question | May this agent, now, on behalf of this employee, do this task? | Does this agent still exist, who owns it, and what may it do through that relationship? |
-| Identity | Keycloak client with a key | SCIM 2.0 register with an agent extension; the key is in the SCIM record |
+| Identity | Keycloak client with a key | SCIM 2.0 registry with an agent extension; the key is in the SCIM record |
 | Permissions | OAuth 2.0 Token Exchange, scope per tool, delegation registry | Relationships in OpenFGA plus the lifecycle status |
 | Revocation | Revoke the delegation, kill switch on the client | Leaver, mover, expiry and missed recertification take effect automatically |
 | Human role | Employee consents per session | Owner confirms periodically and at every change |

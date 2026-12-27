@@ -1,4 +1,4 @@
-# Modeltests voor openfga/model.fga: fga model test --tests openfga/model.fga.yaml
+# Model tests for openfga/model.fga: fga model test --tests openfga/model.fga.yaml
 name: lindevoort
 model_file: ./model.fga
 tuples:

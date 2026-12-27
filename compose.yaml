@@ -33,7 +33,7 @@ services:
     environment:
       OPENFGA_DATASTORE_ENGINE: memory
       OPENFGA_AUTHN_METHOD: preshared
-      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY:?Run make; that zet the key in .env}
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY:?Run make; it puts the key in .env}
       OPENFGA_PLAYGROUND_ENABLED: "false"
       OPENFGA_LOG_FORMAT: json
     networks: [internal]
@@ -49,7 +49,7 @@ services:
     command: ["lifecycle-registry"]
     environment:
       <<: *environment
-      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; that zet the key in .env}
+      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; it puts the key in .env}
       DEMO_CLOCK: "1"
     volumes:
       - lab_secrets:/lab_secrets
@@ -66,7 +66,7 @@ services:
     command: ["lifecycle-gateway"]
     environment:
       <<: *environment
-      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; that zet the key in .env}
+      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; it puts the key in .env}
       DB_PATH: /data/gateway.db
     volumes:
       - lab_secrets:/lab_secrets:ro
@@ -108,7 +108,7 @@ services:
     command: ["pytest", "-m", "integration", "-v", "-p", "no:cacheprovider"]
     environment:
       <<: *environment
-      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; that zet the key in .env}
+      OPENFGA_PRESHARED_KEY: ${OPENFGA_PRESHARED_KEY:?Run make; it puts the key in .env}
     volumes:
       - lab_secrets:/lab_secrets:ro
       - anchor:/anchor:ro

@@ -1,7 +1,7 @@
-"""SCIM 2.0-profiel van het register: schema's, filter, PATCH en validatie (RFC 7643/7644).
+"""SCIM 2.0 profile of the registry: schemas, filter, PATCH and validation (RFC 7643/7644).
 
-Bewust beperkt profiel, zie docs/DESIGN.md §4.1. Alles wat buiten het profiel valt, wordt
-herkenbaar geweigerd met een SCIM-foutresource.
+A deliberately limited profile, see docs/DESIGN.md section 4.1. Everything outside the profile is
+recognizably refused with a SCIM error resource.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ MEDIA = "application/scim+json"
 
 RISK_CLASSES = ("low", "middle", "high")
 FILTERABLE = ("userName", "displayName", "userType", "externalId", "id")
-# `caseExact` (RFC 7643 §2.2, §3.1): deze waarden worden exact vergeleken, de rest niet.
+# `caseExact` (RFC 7643 sections 2.2 and 3.1): these values are compared exactly, the rest is not.
 CASE_EXACT = ("id", "externalId")
-# Extensieattributen die de beheerder schrijft; de rest is readOnly en door de server bepaald.
+# Extension attributes the administrator writes; the rest is readOnly and set by the server.
 AGENT_WRITABLE = (
     "owner",
     "purpose",
@@ -59,11 +59,11 @@ AGENT_READONLY = (
     "confirmedVersion",
     "nextReview",
     "confirmation_deadline",
-    "reviewedOp",
+    "reviewedAt",
 )
 AGENT_ATTRIBUTES = AGENT_WRITABLE + AGENT_READONLY
-# Canonieke namen van de kernattributen; SCIM-attribuutnamen zijn hoofdletterongevoelig
-# (RFC 7643 §2.1), dus `Active` en `active` zijn hetzelfde attribuut.
+# Canonical names of the core attributes; SCIM attribute names are case insensitive (RFC 7643
+# section 2.1), so `Active` and `active` are the same attribute.
 CORE = (
     "id",
     "meta",
@@ -77,13 +77,13 @@ CORE = (
     "members",
     URN_AGENT,
 )
-# Wat een client mag schrijven; al het andere is server-attribuut of valt buiten het profiel.
+# What a client may write; anything else is a server attribute or outside the profile.
 USER_ATTRIBUTES = ("externalId", "userName", "displayName", "userType", "active", URN_AGENT)
 GROUP_ATTRIBUTES = ("externalId", "displayName", "members")
 USER_SERVER = ("id", "meta", "schemas", "groups")
 GROUP_SERVER = ("id", "meta", "schemas")
-# Door de server bepaald en bij schrijven genegeerd: `meta` (RFC 7643 §3.1) en `schemas`, dat
-# volgt uit `userType`.
+# Set by the server and ignored on writes: `meta` (RFC 7643 section 3.1) and `schemas`, which
+# follows from `userType`.
 IGNORED = ("meta", "schemas")
 SUB_ATTRIBUTES = ("value", "display", "$ref", "type")
 
@@ -95,7 +95,7 @@ _MEMBERS_PATH = re.compile(r'^members\[value eq ("(?:[^"\\]|\\.)*")\]$', re.IGNO
 
 
 class ScimError(Exception):
-    """Fout in SCIM-formaat (RFC 7644 §3.12)."""
+    """Error in SCIM format (RFC 7644 section 3.12)."""
 
     def __init__(self, status: int, detail: str, scim_type: str | None = None) -> None:
         super().__init__(detail)
@@ -104,7 +104,7 @@ class ScimError(Exception):
         self.scim_type = scim_type
 
     def resource(self) -> dict[str, Any]:
-        """De foutresource."""
+        """The error resource."""
         error: dict[str, Any] = {"schemas": [URN_ERROR], "status": str(self.status)}
         if self.scim_type:
             error["scimType"] = self.scim_type
@@ -114,14 +114,14 @@ class ScimError(Exception):
 
 @dataclass(frozen=True)
 class Profile:
-    """Wat een resourcetype in dit profiel kent.
+    """What a resource type has in this profile.
 
     Attributes:
-        urn: Kernschema; `<urn>:attr` is gelijk aan `attr`.
-        schrijfbaar: Kernattributen die een client mag zetten.
-        readonly: Kernattributen die een client niet mag wijzigen (RFC 7644 §3.5.2).
-        verplicht: Kernattributen die niet onbepaald mogen worden.
-        extensie: Of de agentextensie bij dit type hoort.
+        urn: Core schema; `<urn>:attr` is the same as `attr`.
+        writable: Core attributes a client may set.
+        readonly: Core attributes a client may not change (RFC 7644 section 3.5.2).
+        required: Core attributes that may not become unassigned.
+        extension: Whether the agent extension belongs to this type.
     """
 
     urn: str
@@ -131,7 +131,7 @@ class Profile:
     extension: bool
 
 
-# `active` is in dit profiel altijd bepaald: bij aanmaak standaard true, daarna alleen te zetten.
+# `active` always has a value in this profile: true by default at creation, after that settable.
 PROFILES = {
     "User": Profile(URN_USER, USER_ATTRIBUTES, ("id", "groups"), ("userName", "active"), True),
     "Group": Profile(URN_GROUP, GROUP_ATTRIBUTES, ("id",), ("displayName",), False),
@@ -142,13 +142,13 @@ PROFILES = {
 
 
 def parse_filter(text: str) -> list[tuple[str, str]]:
-    """Ontleed `attr eq "waarde"`, eventueel met `and`, tot (attribuut, waarde)-paren.
+    """Parse `attr eq "value"`, optionally combined with `and`, into (attribute, value) pairs.
 
-    Operator en `and` zijn hoofdletterongevoelig; de waarde is een JSON-string (RFC 7644
-    §3.4.2.2) en mag zelf spaties, `and` of escapes bevatten.
+    Operator and `and` are case insensitive; the value is a JSON string (RFC 7644 section 3.4.2.2)
+    and may itself contain spaces, `and` or escapes.
 
     Raises:
-        ScimFout: `400 invalidFilter` voor alles buiten het profiel.
+        ScimError: `400 invalidFilter` for anything outside the profile.
     """
     pairs = []
     position = 0
@@ -160,16 +160,16 @@ def parse_filter(text: str) -> list[tuple[str, str]]:
         position = found.end()
         if position == len(text):
             return pairs
-        en = _AND.match(text, position)
-        if en is None:
+        conjunction = _AND.match(text, position)
+        if conjunction is None:
             raise _filter_error(text[position:])
-        position = en.end()
+        position = conjunction.end()
 
 
 def _filter_error(rest: str) -> ScimError:
     return ScimError(
         400,
-        f'filter valt buiten het profiel bij {rest!r}: alleen attr eq "waarde", met and',
+        f'filter is outside the profile at {rest!r}: only attr eq "value", combined with and',
         "invalidFilter",
     )
 
@@ -177,22 +177,22 @@ def _filter_error(rest: str) -> ScimError:
 def _comparison(found: re.Match[str]) -> tuple[str, str]:
     attribute, op = found.group("attr"), found.group("op")
     if op.lower() != "eq":
-        raise ScimError(400, f"operator {op!r} wordt niet ondersteund; alleen eq", "invalidFilter")
+        raise ScimError(400, f"operator {op!r} is not supported; only eq", "invalidFilter")
     name = canonical_name(without_core_prefix(attribute), FILTERABLE)
     if name not in FILTERABLE:
-        raise ScimError(400, f"filteren op {attribute!r} wordt niet ondersteund", "invalidFilter")
+        raise ScimError(400, f"filtering on {attribute!r} is not supported", "invalidFilter")
     try:
         value = json.loads(found.group("value"))
     except ValueError as error:
-        raise ScimError(400, f"ongeldige string in filter: {error}", "invalidFilter") from error
+        raise ScimError(400, f"invalid string in filter: {error}", "invalidFilter") from error
     return name, value
 
 
 def meets(resource: dict[str, Any], pairs: list[tuple[str, str]]) -> bool:
-    """Of een resource aan alle filterparen voldoet; `caseExact`-attributen exact vergeleken.
+    """Whether a resource meets all filter pairs; `caseExact` attributes are compared exactly.
 
-    Hoofdletterongevoelig vergelijken gebeurt met `lower()`, net als de uniciteitssleutel van
-    `userName` en `displayName` in de opslag.
+    Case-insensitive comparison uses `lower()`, like the uniqueness key of `userName` and
+    `displayName` in the storage.
     """
     return all(_equal(attribute, resource.get(attribute), value) for attribute, value in pairs)
 
@@ -205,11 +205,11 @@ def _equal(attribute: str, current: Any, value: str) -> bool:
     return current.lower() == value.lower()
 
 
-# Attribuutnamen ------------------------------------------------------------------------------
+# Attribute names -----------------------------------------------------------------------------
 
 
 def canonical_name(name: str, known: tuple[str, ...]) -> str:
-    """De canonieke schrijfwijze van een bekend attribuut; een onbekende naam blijft gelijk."""
+    """The canonical spelling of a known attribute; an unknown name stays as it is."""
     for candidate in known:
         if candidate.lower() == name.lower():
             return candidate
@@ -217,22 +217,22 @@ def canonical_name(name: str, known: tuple[str, ...]) -> str:
 
 
 def normalize_names(values: dict[str, Any], known: tuple[str, ...]) -> dict[str, Any]:
-    """Zet de sleutels van een object in canonieke schrijfwijze.
+    """Put the keys of an object in canonical spelling.
 
     Raises:
-        ScimFout: `400 invalidValue` als een attribuut in twee schrijfwijzen voorkomt.
+        ScimError: `400 invalidValue` if an attribute occurs in two spellings.
     """
-    out: dict[str, Any] = {}
+    result: dict[str, Any] = {}
     for key, value in values.items():
         name = canonical_name(key, known)
-        if name in out:
-            raise ScimError(400, f"attribuut {name!r} komt dubbel voor", "invalidValue")
-        out[name] = value
-    return out
+        if name in result:
+            raise ScimError(400, f"attribute {name!r} occurs twice", "invalidValue")
+        result[name] = value
+    return result
 
 
 def without_core_prefix(name: str) -> str:
-    """`urn:ietf:params:scim:schemas:core:2.0:User:userName` wordt `userName`."""
+    """`urn:ietf:params:scim:schemas:core:2.0:User:userName` becomes `userName`."""
     for urn in (URN_USER, URN_GROUP):
         if name.lower().startswith(urn.lower() + ":"):
             return name[len(urn) + 1 :]
@@ -244,7 +244,7 @@ def without_core_prefix(name: str) -> str:
 
 @dataclass(frozen=True)
 class Operation:
-    """Eén structureel geldige PATCH-operatie (RFC 7644 §3.5.2)."""
+    """One structurally valid PATCH operation (RFC 7644 section 3.5.2)."""
 
     op: str
     path: str | None
@@ -252,150 +252,150 @@ class Operation:
 
 
 def patch_operations(body: dict[str, Any]) -> list[Operation]:
-    """Controleer de structuur van een PatchOp-bericht en geef de operaties.
+    """Check the structure of a PatchOp message and return the operations.
 
     Raises:
-        ScimFout: `400 invalidSyntax` bij een ongeldige berichtstructuur, `400 invalidPath` bij
-            een `path` dat geen tekst is, `400 invalidValue` bij `add` zonder waarde.
+        ScimError: `400 invalidSyntax` for an invalid message structure, `400 invalidPath` for a
+            `path` that is not text, `400 invalidValue` for `add` without a value.
     """
     message = normalize_names(body, ("schemas", "Operations"))
     schemas = message.get("schemas")
     if not isinstance(schemas, list) or URN_PATCH.lower() not in {
         s.lower() for s in schemas if isinstance(s, str)
     }:
-        raise ScimError(400, f"schemas moet een lijst met {URN_PATCH} zijn", "invalidSyntax")
+        raise ScimError(400, f"schemas must be a list with {URN_PATCH}", "invalidSyntax")
     operations = message.get("Operations")
     if not isinstance(operations, list) or not operations:
-        raise ScimError(400, "Operations moet een niet-lege lijst zijn", "invalidSyntax")
+        raise ScimError(400, "Operations must be a non-empty list", "invalidSyntax")
     return [_operation(raw) for raw in operations]
 
 
 def _operation(raw: Any) -> Operation:
     if not isinstance(raw, dict):
-        raise ScimError(400, "elke operatie moet een object zijn", "invalidSyntax")
+        raise ScimError(400, "each operation must be an object", "invalidSyntax")
     operation = normalize_names(raw, ("op", "path", "value"))
     op = operation.get("op")
     if not isinstance(op, str) or op.lower() not in ("add", "remove", "replace"):
-        raise ScimError(400, f"op moet add, remove of replace zijn, niet {op!r}", "invalidSyntax")
+        raise ScimError(400, f"op must be add, remove or replace, not {op!r}", "invalidSyntax")
     op = op.lower()
     if op != "remove" and "value" not in operation:
-        raise ScimError(400, f"{op} vereist value", "invalidSyntax")
+        raise ScimError(400, f"{op} requires value", "invalidSyntax")
     if op == "add" and operation["value"] is None:
-        raise ScimError(400, "add vereist een waarde, geen null", "invalidValue")
+        raise ScimError(400, "add requires a value, not null", "invalidValue")
     path = operation.get("path")
     if path is not None and (not isinstance(path, str) or not path.strip()):
-        raise ScimError(400, "path moet een niet-lege tekst zijn", "invalidPath")
+        raise ScimError(400, "path must be a non-empty string", "invalidPath")
     return Operation(op, path.strip() if path is not None else None, operation.get("value"))
 
 
 @dataclass(frozen=True)
-class Purpose:
-    """Eén attribuut dat een operatie raakt: in de extensie of in het kernschema."""
+class Target:
+    """One attribute that an operation touches: in the extension or in the core schema."""
 
     in_extension: bool
     attr: str
     value: Any
 
 
-def switch_out_patch(body: dict[str, Any]) -> bool | None:
-    """De `active`-waarde die een PatchOp van een User expliciet zet, of None.
+def switch_from_patch(body: dict[str, Any]) -> bool | None:
+    """The `active` value that a PatchOp on a User sets explicitly, or None.
 
-    Leest de doelen op dezelfde manier als `pas_patch_to`, zodat elke schrijfwijze die de
-    patch toepast (`active`, `ACTIVE`, `<kernschema>:active`) ook de schakelaar zet.
+    Reads the targets in the same way as `apply_patch`, so that every spelling the patch applies
+    (`active`, `ACTIVE`, `<core schema>:active`) also sets the switch.
     """
     profile = PROFILES["User"]
     assigned: bool | None = None
     for operation in patch_operations(body):
-        for purpose in _purposes(operation, profile):
-            if not purpose.in_extension and purpose.attr.lower() == "active":
-                assigned = purpose.value if isinstance(purpose.value, bool) else assigned
+        for target in _targets(operation, profile):
+            if not target.in_extension and target.attr.lower() == "active":
+                assigned = target.value if isinstance(target.value, bool) else assigned
     return assigned
 
 
-def pas_patch_to(resource: dict[str, Any], body: dict[str, Any], kind: str) -> dict[str, Any]:
-    """Pas een PatchOp toe op een kopie; faalt één operatie, dan verandert niets.
+def apply_patch(resource: dict[str, Any], body: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Apply a PatchOp to a copy; if one operation fails, nothing changes.
 
     Args:
-        resource: De huidige resource.
-        body: Het PatchOp-bericht.
-        soort: `User` of `Group`.
+        resource: The current resource.
+        body: The PatchOp message.
+        kind: `User` or `Group`.
 
     Raises:
-        ScimFout: Bij een ongeldig bericht (`invalidSyntax`), een pad buiten het profiel
-            (`invalidPath`) of een readOnly of verplicht doel (`mutability`).
+        ScimError: For an invalid message (`invalidSyntax`), a path outside the profile
+            (`invalidPath`) or a readOnly or required target (`mutability`).
     """
     profile = PROFILES[kind]
     new = copy.deepcopy(resource)
     for operation in patch_operations(body):
-        for purpose in _purposes(operation, profile):
-            _patch_purpose(new, operation.op, purpose, profile)
+        for target in _targets(operation, profile):
+            _patch_target(new, operation.op, target, profile)
     return new
 
 
-def _purposes(operation: Operation, profile: Profile) -> list[Purpose]:
-    """De attributen die één operatie raakt, met of zonder `path`."""
+def _targets(operation: Operation, profile: Profile) -> list[Target]:
+    """The attributes that one operation touches, with or without `path`."""
     if operation.path is not None:
-        return [Purpose(*_split_path(operation.path, profile), operation.value)]
+        return [Target(*_split_path(operation.path, profile), operation.value)]
     if operation.op == "remove":
-        raise ScimError(400, "remove vereist een path", "noTarget")
+        raise ScimError(400, "remove requires a path", "noTarget")
     if not isinstance(operation.value, dict):
-        raise ScimError(400, "add/replace zonder path verwacht een object", "invalidValue")
-    return _purposes_without_path(operation.value, profile)
+        raise ScimError(400, "add/replace without path expects an object", "invalidValue")
+    return _targets_without_path(operation.value, profile)
 
 
-def _purposes_without_path(value: dict[str, Any], profile: Profile) -> list[Purpose]:
-    """Doelen van een waardeobject (RFC 7644 §3.5.2.1 en §3.5.2.3).
+def _targets_without_path(value: dict[str, Any], profile: Profile) -> list[Target]:
+    """Targets of a value object (RFC 7644 sections 3.5.2.1 and 3.5.2.3).
 
-    Een sleutel is een attribuut (`active`), een schema-gekwalificeerd attribuut
-    (`<kernschema>:active`, `<extensie>:purpose`) of de extensie als object.
+    A key is an attribute (`active`), a schema-qualified attribute (`<core schema>:active`,
+    `<extension>:purpose`) or the extension as an object.
 
     Raises:
-        ScimFout: `400 invalidValue` als één attribuut in twee schrijfwijzen voorkomt.
+        ScimError: `400 invalidValue` if one attribute occurs in two spellings.
     """
-    purposes: dict[tuple[bool, str], Purpose] = {}
+    targets: dict[tuple[bool, str], Target] = {}
     for key, content in normalize_names(value, CORE).items():
-        for purpose in _purposes_of_key(key, content, profile):
-            index = (purpose.in_extension, purpose.attr.lower())
-            if index in purposes:
-                raise ScimError(400, f"attribuut {purpose.attr!r} komt dubbel voor", "invalidValue")
-            purposes[index] = purpose
-    return list(purposes.values())
+        for target in _targets_of_key(key, content, profile):
+            index = (target.in_extension, target.attr.lower())
+            if index in targets:
+                raise ScimError(400, f"attribute {target.attr!r} occurs twice", "invalidValue")
+            targets[index] = target
+    return list(targets.values())
 
 
-def _purposes_of_key(key: str, content: Any, profile: Profile) -> list[Purpose]:
+def _targets_of_key(key: str, content: Any, profile: Profile) -> list[Target]:
     if not (profile.extension and key == URN_AGENT):
-        return [Purpose(*_split_path(key, profile), content)]
+        return [Target(*_split_path(key, profile), content)]
     if not isinstance(content, dict):
-        raise ScimError(400, f"{URN_AGENT} verwacht een object", "invalidValue")
-    return [Purpose(True, sub, sub_value) for sub, sub_value in content.items()]
+        raise ScimError(400, f"{URN_AGENT} expects an object", "invalidValue")
+    return [Target(True, sub, sub_value) for sub, sub_value in content.items()]
 
 
 def _split_path(path: str, profile: Profile) -> tuple[bool, str]:
-    """(in de extensie, attribuut) voor `attr`, `<kernschema>:attr` of `<extensie>:attr`."""
+    """(in the extension, attribute) for `attr`, `<core schema>:attr` or `<extension>:attr`."""
     lower = path.lower()
     if profile.extension and lower.startswith(URN_AGENT.lower() + ":"):
         return True, path[len(URN_AGENT) + 1 :]
     if lower.startswith(profile.urn.lower() + ":"):
         return False, path[len(profile.urn) + 1 :]
     if lower.startswith("urn:"):
-        raise ScimError(400, f"onbekend schema in path: {path}", "invalidPath")
+        raise ScimError(400, f"unknown schema in path: {path}", "invalidPath")
     return False, path
 
 
-def _patch_purpose(resource: dict[str, Any], op: str, purpose: Purpose, profile: Profile) -> None:
-    attr = purpose.attr
-    if purpose.in_extension:
-        _patch_extension(resource, op, attr, purpose.value)
+def _patch_target(resource: dict[str, Any], op: str, target: Target, profile: Profile) -> None:
+    attr = target.attr
+    if target.in_extension:
+        _patch_extension(resource, op, attr, target.value)
     elif "members" in profile.writable and (attr.lower() == "members" or _MEMBERS_PATH.match(attr)):
-        _patch_members(resource, op, attr, purpose.value)
+        _patch_members(resource, op, attr, target.value)
     else:
-        _patch_core(resource, Operation(op, attr, purpose.value), attr, profile)
+        _patch_core(resource, Operation(op, attr, target.value), attr, profile)
 
 
 def _only_top_level(attr: str) -> None:
     if "[" in attr or "." in attr:
         raise ScimError(
-            400, f"path {attr!r} valt buiten het profiel: alleen hele attributen", "invalidPath"
+            400, f"path {attr!r} is outside the profile: only whole attributes", "invalidPath"
         )
 
 
@@ -409,87 +409,89 @@ def _patch_core(
     if name in profile.readonly:
         _require_unchanged(resource, operation.op, name, operation.value)
     elif name in profile.writable and name != URN_AGENT:
-        _zet(resource, operation.op, name, operation.value, profile.required)
+        _apply_value(resource, operation.op, name, operation.value, profile.required)
     else:
-        raise ScimError(400, f"attribuut {attr!r} bestaat niet in dit profiel", "invalidPath")
+        raise ScimError(400, f"attribute {attr!r} does not exist in this profile", "invalidPath")
 
 
 def _patch_extension(resource: dict[str, Any], op: str, attr: str, value: Any) -> None:
     _only_top_level(attr)
     if not is_agent(resource):
-        raise ScimError(400, "de agentextensie bestaat alleen bij userType agent", "invalidPath")
+        raise ScimError(400, "the agent extension requires userType agent", "invalidPath")
     ext = resource.setdefault(URN_AGENT, {})
     name = canonical_name(attr, AGENT_ATTRIBUTES)
     if name in AGENT_READONLY:
         _require_unchanged(ext, op, name, value)
     elif name in AGENT_WRITABLE:
-        _zet(ext, op, name, value, AGENT_REQUIRED)
+        _apply_value(ext, op, name, value, AGENT_REQUIRED)
     else:
-        raise ScimError(400, f"extensieattribuut {attr!r} bestaat niet", "invalidPath")
+        raise ScimError(400, f"extension attribute {attr!r} does not exist", "invalidPath")
 
 
-def _require_unchanged(purpose: dict[str, Any], op: str, name: str, value: Any) -> None:
-    """ReadOnly: alleen de huidige waarde mag terugkomen (RFC 7644 §3.5.2 en §3.5.2.2)."""
-    if op == "remove" or value is None or purpose.get(name) != value:
-        raise ScimError(400, f"{name} is readOnly en kan niet worden gewijzigd", "mutability")
+def _require_unchanged(target: dict[str, Any], op: str, name: str, value: Any) -> None:
+    """ReadOnly: only the current value may come back (RFC 7644 sections 3.5.2 and 3.5.2.2)."""
+    if op == "remove" or value is None or target.get(name) != value:
+        raise ScimError(400, f"{name} is readOnly and cannot be changed", "mutability")
 
 
-def _zet(
-    purpose: dict[str, Any], op: str, name: str, value: Any, required: tuple[str, ...]
+def _apply_value(
+    target: dict[str, Any], op: str, name: str, value: Any, required: tuple[str, ...]
 ) -> None:
-    """Pas één operatie toe; null is onbepaald (RFC 7643 §2.5), ook bij `replace`."""
+    """Apply one operation; null means unassigned (RFC 7643 section 2.5), also for `replace`."""
     if op == "remove" or value is None:
         if name in required:
-            raise ScimError(400, f"{name} is verplicht en kan niet weg", "mutability")
-        purpose.pop(name, None)
-    elif op == "add" and isinstance(purpose.get(name), list) and isinstance(value, list):
-        purpose[name] = purpose[name] + [w for w in value if w not in purpose[name]]
+            raise ScimError(400, f"{name} is required and cannot be removed", "mutability")
+        target.pop(name, None)
+    elif op == "add" and isinstance(target.get(name), list) and isinstance(value, list):
+        target[name] = target[name] + [v for v in value if v not in target[name]]
     else:
-        purpose[name] = value
+        target[name] = value
 
 
 def _patch_members(resource: dict[str, Any], op: str, path: str, value: Any) -> None:
-    """`members` en `members[value eq "id"]`; een niet-lid verwijderen is een succes."""
+    """`members` and `members[value eq "id"]`; removing a non-member succeeds."""
     members: list[dict[str, Any]] = list(resource.get("members") or [])
     filtered = _MEMBERS_PATH.match(path)
     if filtered:
         if op != "remove":
-            raise ScimError(400, "alleen remove op members[value eq ...]", "invalidPath")
+            raise ScimError(400, "only remove on members[value eq ...]", "invalidPath")
         try:
-            gone = {json.loads(filtered.group(1))}
+            removed = {json.loads(filtered.group(1))}
         except ValueError as error:
-            raise ScimError(400, f"ongeldige string in path: {error}", "invalidPath") from error
+            raise ScimError(400, f"invalid string in path: {error}", "invalidPath") from error
     elif op == "remove" or value is None:
-        gone = None if value is None else set(_members_ids(value))
+        removed = None if value is None else set(_members_ids(value))
     else:
         new = list(dict.fromkeys(_members_ids(value)))
         existing = [] if op == "replace" else [m["value"] for m in members]
         resource["members"] = [{"value": v} for v in dict.fromkeys(existing + new)]
         return
-    resource["members"] = [] if gone is None else [m for m in members if m.get("value") not in gone]
+    resource["members"] = (
+        [] if removed is None else [m for m in members if m.get("value") not in removed]
+    )
 
 
 def _members_ids(value: Any) -> list[str]:
-    """De `value` van elk member-object; subattribuutnamen hoofdletterongevoelig."""
+    """The `value` of each member object; sub-attribute names are case insensitive."""
     if not isinstance(value, list) or not all(isinstance(m, dict) for m in value):
-        raise ScimError(400, "members verwacht een lijst van {value}-objecten", "invalidValue")
+        raise ScimError(400, "members expects a list of {value} objects", "invalidValue")
     ids = [normalize_names(member, SUB_ATTRIBUTES).get("value") for member in value]
     if not all(isinstance(i, str) and i for i in ids):
-        raise ScimError(400, "elk member vereist een value", "invalidValue")
+        raise ScimError(400, "each member requires a value", "invalidValue")
     return [str(i) for i in ids]
 
 
-# Validatie -----------------------------------------------------------------------------------
+# Validation ----------------------------------------------------------------------------------
 
 
 def is_agent(resource: dict[str, Any]) -> bool:
-    """Of een User-resource een agent is (`userType` hoofdletterongevoelig `agent`)."""
+    """Whether a User resource is an agent (`userType` is `agent`, case insensitive)."""
     kind = resource.get("userType")
     return isinstance(kind, str) and kind.lower() == "agent"
 
 
 def strip_server(resource: dict[str, Any], readonly: tuple[str, ...]) -> dict[str, Any]:
-    """Verwijder server- en readOnly-attributen uit een clientbody (RFC 7644 §3.3, §3.5.1)."""
+    """Remove server and readOnly attributes from a client body (RFC 7644 sections 3.3, 3.5.1)."""
     clean = {k: v for k, v in normalize_names(resource, CORE).items() if k not in readonly}
     ext = clean.get(URN_AGENT)
     if isinstance(ext, dict):
@@ -499,36 +501,36 @@ def strip_server(resource: dict[str, Any], readonly: tuple[str, ...]) -> dict[st
 
 
 def _without_null(values: dict[str, Any]) -> dict[str, Any]:
-    """Null is gelijk aan niet toegekend (RFC 7643 §2.5)."""
+    """Null equals unassigned (RFC 7643 section 2.5)."""
     return {k: v for k, v in values.items() if v is not None}
 
 
-def _require_known(values: dict[str, Any], known: tuple[str, ...], wat: str) -> None:
+def _require_known(values: dict[str, Any], known: tuple[str, ...], what: str) -> None:
     unknown = sorted(set(values) - set(known))
     if unknown:
-        raise ScimError(400, f"{wat} buiten het profiel: {unknown}", "invalidValue")
+        raise ScimError(400, f"{what} outside the profile: {unknown}", "invalidValue")
 
 
 def _require_text(values: dict[str, Any], *names: str) -> None:
     for name in names:
         if name in values and not isinstance(values[name], str):
-            raise ScimError(400, f"{name} moet een string zijn", "invalidValue")
+            raise ScimError(400, f"{name} must be a string", "invalidValue")
 
 
 def _required_text(values: dict[str, Any], name: str) -> str:
     value = values.get(name)
     if not isinstance(value, str) or not value.strip():
-        raise ScimError(400, f"{name} is verplicht", "invalidValue")
+        raise ScimError(400, f"{name} is required", "invalidValue")
     return value.strip()
 
 
 def validate_user(resource: dict[str, Any]) -> dict[str, Any]:
-    """Controleer een User (mens of agent) en normaliseer; geeft de genormaliseerde resource.
+    """Check a User (human or agent) and normalize it; returns the normalized resource.
 
-    Verwacht de uitkomst van `strip_server`: canonieke namen, zonder server-attributen.
+    Expects the result of `strip_server`: canonical names, without server attributes.
 
     Raises:
-        ScimFout: `400 invalidValue` bij ontbrekende, onbekende of ongeldige attributen.
+        ScimError: `400 invalidValue` for missing, unknown or invalid attributes.
     """
     resource = _without_null(resource)
     _require_known(resource, USER_ATTRIBUTES, "attributes")
@@ -536,15 +538,13 @@ def validate_user(resource: dict[str, Any]) -> dict[str, Any]:
     resource["userName"] = _required_text(resource, "userName")
     resource.setdefault("active", True)
     if not isinstance(resource["active"], bool):
-        raise ScimError(400, "active moet een boolean zijn", "invalidValue")
+        raise ScimError(400, "active must be a boolean", "invalidValue")
     if is_agent(resource):
         resource["userType"] = "agent"
         resource[URN_AGENT] = _validate_agent_extension(resource.get(URN_AGENT))
         resource["schemas"] = [URN_USER, URN_AGENT]
     elif URN_AGENT in resource:
-        raise ScimError(
-            400, "de agentextensie is alleen toegestaan bij userType agent", "invalidValue"
-        )
+        raise ScimError(400, "the agent extension requires userType agent", "invalidValue")
     else:
         resource["schemas"] = [URN_USER]
     return resource
@@ -552,15 +552,15 @@ def validate_user(resource: dict[str, Any]) -> dict[str, Any]:
 
 def _validate_agent_extension(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise ScimError(400, f"een agent vereist de extensie {URN_AGENT}", "invalidValue")
+        raise ScimError(400, f"an agent requires the extension {URN_AGENT}", "invalidValue")
     ext = _without_null(raw)
-    _require_known(ext, AGENT_ATTRIBUTES, "extensieattributen")
+    _require_known(ext, AGENT_ATTRIBUTES, "extension attributes")
     ext["owner"] = {"value": _owner_id(ext.get("owner"))}
     for required in ("purpose", "expiry_date", "publicKey"):
         _required_text(ext, required)
     _require_text(ext, "reviewPeriod", "confirmation_window")
     if ext.get("risk_class") not in RISK_CLASSES:
-        raise ScimError(400, f"risicoklasse moet een van {RISK_CLASSES} zijn", "invalidValue")
+        raise ScimError(400, f"risk_class must be one of {RISK_CLASSES}", "invalidValue")
     try:
         parse_timestamp(ext["expiry_date"])
         verify_jwk(ext["publicKey"])
@@ -571,7 +571,7 @@ def _validate_agent_extension(raw: Any) -> dict[str, Any]:
         raise ScimError(400, str(error), "invalidValue") from error
     tools = ext.get("permittedTools", [])
     if not isinstance(tools, list) or not all(isinstance(t, str) and t for t in tools):
-        raise ScimError(400, "toegestaneTools moet een lijst van namen zijn", "invalidValue")
+        raise ScimError(400, "permittedTools must be a list of names", "invalidValue")
     ext["permittedTools"] = sorted(set(tools))
     return ext
 
@@ -581,14 +581,14 @@ def _owner_id(owner: Any) -> str:
         value = normalize_names(owner, SUB_ATTRIBUTES).get("value")
         if isinstance(value, str) and value:
             return value
-    raise ScimError(400, "eigenaar.value (SCIM-id van de eigenaar) is verplicht", "invalidValue")
+    raise ScimError(400, "owner.value (SCIM id of the owner) is required", "invalidValue")
 
 
 def validate_group(resource: dict[str, Any]) -> dict[str, Any]:
-    """Controleer een Group en normaliseer de leden tot `{value}`.
+    """Check a Group and normalize the members to `{value}`.
 
     Raises:
-        ScimFout: `400 invalidValue` bij ontbrekende, onbekende of ongeldige attributen.
+        ScimError: `400 invalidValue` for missing, unknown or invalid attributes.
     """
     resource = _without_null(resource)
     _require_known(resource, GROUP_ATTRIBUTES, "attributes")
@@ -601,7 +601,7 @@ def validate_group(resource: dict[str, Any]) -> dict[str, Any]:
 
 
 def members_of(group: dict[str, Any]) -> set[str]:
-    """Id's van de leden van een groep."""
+    """Ids of the members of a group."""
     return {str(m.get("value")) for m in group.get("members") or []}
 
 
@@ -632,13 +632,13 @@ def _schema_meta(base: str, urn: str) -> dict[str, str]:
 
 
 def agent_schema(base: str) -> dict[str, Any]:
-    """Het extensieschema als SCIM-Schema-resource; `basis` is de externe basis-URL."""
+    """The extension schema as a SCIM Schema resource; `base` is the external base URL."""
     readonly = {"mutability": "readOnly"}
     return {
         "schemas": [URN_SCHEMA],
         "id": URN_AGENT,
         "name": "Agent",
-        "description": "Levenscyclus en eigenaarschap van een AI-agent als identiteit",
+        "description": "Lifecycle and ownership of an AI agent as an identity",
         "attributes": [
             _attr(
                 "owner",
@@ -660,7 +660,7 @@ def agent_schema(base: str) -> dict[str, Any]:
             *[
                 _attr(name, "dateTime", **readonly)
                 for name in AGENT_READONLY
-                if name.endswith(("Op", "Since", "Confirmation", "Review", "deadline"))
+                if name.endswith(("At", "Since", "Confirmation", "Review", "deadline"))
             ],
             _attr("lifecycleStatus", **readonly),
             _attr("status_reason", **readonly),
@@ -671,7 +671,7 @@ def agent_schema(base: str) -> dict[str, Any]:
 
 
 def core_schemas(base: str) -> list[dict[str, Any]]:
-    """Core User en Group, beperkt tot de attributen die dit profiel gebruikt."""
+    """Core User and Group, limited to the attributes this profile uses."""
     user = {
         "schemas": [URN_SCHEMA],
         "id": URN_USER,
@@ -716,7 +716,7 @@ def core_schemas(base: str) -> list[dict[str, Any]]:
 
 
 def list_response(resources: list[dict[str, Any]]) -> dict[str, Any]:
-    """Een volledige ListResponse zonder paginering (RFC 7644 §3.4.2, §4)."""
+    """A complete ListResponse without pagination (RFC 7644 sections 3.4.2 and 4)."""
     return {
         "schemas": [URN_LIST],
         "totalResults": len(resources),
@@ -727,7 +727,7 @@ def list_response(resources: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def resource_types(base: str) -> list[dict[str, Any]]:
-    """ResourceTypes met de extensie op User; `basis` is de externe basis-URL."""
+    """ResourceTypes with the extension on User; `base` is the external base URL."""
     location = f"{base}/scim/v2/ResourceTypes"
     return [
         {
@@ -751,7 +751,7 @@ def resource_types(base: str) -> list[dict[str, Any]]:
 
 
 def service_provider_config(base: str) -> dict[str, Any]:
-    """ServiceProviderConfig volgens het profiel; `basis` is de externe basis-URL."""
+    """ServiceProviderConfig of this profile; `base` is the external base URL."""
     return {
         "schemas": [URN_SPC],
         "documentationUri": "https://github.com/oomny-nl/agent-lifecycle",
@@ -766,7 +766,7 @@ def service_provider_config(base: str) -> dict[str, Any]:
                 "type": "oauthbearertoken",
                 "name": "Bearer token",
                 "description": (
-                    "Lokaal gegenereerd token per principal (bron, beheerder, poort, eigenaar)"
+                    "Locally generated token per principal (source, administrator, gateway, owner)"
                 ),
             }
         ],

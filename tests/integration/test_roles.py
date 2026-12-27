@@ -1,4 +1,4 @@
-"""Rolscheiding tussen bron, beheerder, eigenaar en agent (NHI5, NHI10, ASI07, ASI09)."""
+"""Role separation between source, administrator, owner and agent (NHI5, NHI10, ASI07, ASI09)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ import pytest
 
 from lifecycle.admin import AdminError, Scim
 from lifecycle.registry.scim import URN_AGENT
-from tests.integration.conftest import CONFIG_VALUE, Chain, unique
+from tests.integration.conftest import CONFIG, Chain, unique
 
 pytestmark = pytest.mark.integration
 
 
 def _status(action: Callable[[], Any]) -> int:
-    """HTTP-status van een geweigerde registeractie; de actie moet falen."""
+    """HTTP status of a refused registry action; the action has to fail."""
     with pytest.raises(AdminError) as error:
         action()
     return error.value.status
@@ -31,33 +31,33 @@ def _scim_records(chain: Chain, name: str) -> list[dict[str, Any]]:
 
 def test_agent_has_no_scim_rights(chain: Chain) -> None:
     agent = chain.active_agent()
-    assertion = agent.pair.assertion(agent.id, CONFIG_VALUE.gateway_url)
-    as_agent = Scim(CONFIG_VALUE.scim_url, assertion)
+    assertion = agent.pair.assertion(agent.id, CONFIG.gateway_url)
+    as_agent = Scim(CONFIG.scim_url, assertion)
     extend = [
         {"op": "replace", "path": f"{URN_AGENT}:expiry_date", "value": "2099-01-01T00:00:00Z"}
     ]
     assert _status(lambda: as_agent.patch("Users", agent.id, extend)) == 401
     assert _status(lambda: as_agent.fetch("Users", agent.id)) == 401
-    # Ook een assertie voor het register zelf geeft geen rechten: het register kent geen agents.
-    own_aud = agent.pair.assertion(agent.id, CONFIG_VALUE.registry_url)
-    assert _status(lambda: Scim(CONFIG_VALUE.scim_url, own_aud).all("Users")) == 401
+    # An assertion for the registry itself gives no rights either: the registry knows no agents.
+    own_aud = agent.pair.assertion(agent.id, CONFIG.registry_url)
+    assert _status(lambda: Scim(CONFIG.scim_url, own_aud).all("Users")) == 401
 
 
-def test_source_can_no_agent_create(chain: Chain) -> None:
+def test_source_cannot_create_agent(chain: Chain) -> None:
     owner = chain.human()
     agent = chain.agent(owner)
     name = unique("agent")
     body = {**chain.record(agent), "userName": name}
     body.pop("id")
     assert _status(lambda: chain.source.create("Users", body)) == 403
-    assert [r["outcome"] for r in _scim_records(chain, name)] == ["denied_rolscheiding"]
+    assert [r["outcome"] for r in _scim_records(chain, name)] == ["denied_role_separation"]
     emergency_stop = [{"op": "replace", "path": "active", "value": False}]
     assert _status(lambda: chain.source.patch("Users", agent.id, emergency_stop)) == 403
-    assert _scim_records(chain, agent.name)[-1]["outcome"] == "denied_rolscheiding"
+    assert _scim_records(chain, agent.name)[-1]["outcome"] == "denied_role_separation"
     assert chain.ext(agent)["lifecycleStatus"] == "review_required"
 
 
-def test_administrator_can_not_confirm(chain: Chain) -> None:
+def test_administrator_cannot_confirm(chain: Chain) -> None:
     agent = chain.agent(chain.human())
     record = chain.record(agent)
     purpose, version = record[URN_AGENT]["purpose"], record["meta"]["version"]
@@ -71,7 +71,7 @@ def test_administrator_can_not_confirm(chain: Chain) -> None:
 def test_role_change_via_usertype_denied(chain: Chain) -> None:
     human = chain.human()
     agent = chain.agent(chain.human())
-    # Een volledig geldig agentrecord onder de id van de medewerker: alleen de rolwissel faalt.
+    # A completely valid agent record under the employee's id: only the role change fails.
     name_human = chain.source.fetch("Users", human)["userName"]
     as_agent = {**chain.record(agent), "userName": name_human}
     as_agent.pop("id")
@@ -83,7 +83,7 @@ def test_role_change_via_usertype_denied(chain: Chain) -> None:
     assert chain.ext(agent)["lifecycleStatus"] == "review_required"
 
 
-def test_owner_must_human_are(chain: Chain) -> None:
+def test_owner_must_be_human(chain: Chain) -> None:
     other = chain.active_agent()
     with pytest.raises(AdminError) as error:
         chain.agent(other.id)
@@ -105,12 +105,12 @@ def test_confirmation_only_by_owner(chain: Chain) -> None:
     assert chain.ext(agent)["lifecycleStatus"] == "review_required"
 
 
-def test_confirmation_records_purpose_fixed(chain: Chain) -> None:
+def test_confirmation_records_purpose(chain: Chain) -> None:
     agent = chain.agent(chain.human())
     record = chain.record(agent)
     version = record["meta"]["version"]
     token = chain.owner_token(agent.owner)
-    assert _status(lambda: chain.admin.confirm(agent.id, token, "alles mag", version)) == 409
+    assert _status(lambda: chain.admin.confirm(agent.id, token, "anything goes", version)) == 409
     confirmed = chain.admin.confirm(agent.id, token, record[URN_AGENT]["purpose"], version)
     e = confirmed[URN_AGENT]
     assert e["lifecycleStatus"] == "active"

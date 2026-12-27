@@ -1,7 +1,7 @@
-"""ISO 8601-duren voor termijnen in het SCIM-record (`P90D`, `P14D`, `PT2S`).
+"""ISO 8601 durations for periods in the SCIM record (`P90D`, `P14D`, `PT2S`).
 
-Ondersteund: weken, dagen, uren, minuten en seconden; jaren en maanden niet (hun lengte hangt
-van de kalender af). Dat is genoeg voor herbeoordelings- en bevestigingstermijnen.
+Supported: weeks, days, hours, minutes and seconds; not years and months (their length depends on
+the calendar). That is enough for review and confirmation periods.
 """
 
 from __future__ import annotations
@@ -13,28 +13,28 @@ _DURATION = re.compile(
     r"^P(?!$)(?:(?P<w>\d+)W)?(?:(?P<d>\d+)D)?"
     r"(?:T(?!$)(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+(?:\.\d+)?)S)?)?$"
 )
-# Ruim boven elke zinnige termijn en ver binnen het bereik van `datetime`.
+# Well above any sensible period and far within the range of `datetime`.
 MAX_DURATION = timedelta(days=36525)
 
 
 def parse_duration(text: str) -> timedelta:
-    """Zet een ISO 8601-duur om in een `timedelta`.
+    """Convert an ISO 8601 duration to a `timedelta`.
 
     Args:
-        tekst: Bijvoorbeeld `P90D`, `P2W`, `PT36H`, `PT2S` of `P1DT12H`.
+        text: For example `P90D`, `P2W`, `PT36H`, `PT2S` or `P1DT12H`.
 
     Returns:
-        De duur.
+        The duration.
 
     Raises:
-        ValueError: Bij een lege, negatieve, kalenderafhankelijke (jaren, maanden), misvormde
-            of te lange duur (meer dan 100 jaar).
+        ValueError: For an empty, negative, calendar-dependent (years, months), malformed or too
+            long duration (more than 100 years).
     """
     found = _DURATION.match(text.strip())
     if found is None:
         raise ValueError(
-            f"ongeldige ISO 8601-duur {text!r}; gebruik bijvoorbeeld P90D, P2W of PT2S "
-            "(jaren en maanden worden niet ondersteund)"
+            f"invalid ISO 8601 duration {text!r}; use for example P90D, P2W or PT2S "
+            "(years and months are not supported)"
         )
     parts = {k: float(v) for k, v in found.groupdict().items() if v is not None}
     try:
@@ -48,7 +48,7 @@ def parse_duration(text: str) -> timedelta:
     except OverflowError:
         duration = MAX_DURATION + timedelta(days=1)
     if duration <= timedelta(0):
-        raise ValueError(f"duur {text!r} moet groter dan nul zijn")
+        raise ValueError(f"duration {text!r} must be greater than zero")
     if duration > MAX_DURATION:
-        raise ValueError(f"duur {text!r} is langer dan het maximum van {MAX_DURATION.days} dagen")
+        raise ValueError(f"duration {text!r} exceeds the maximum of {MAX_DURATION.days} days")
     return duration

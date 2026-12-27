@@ -1,4 +1,4 @@
-"""Profiel van de agent-assertie (NHI4): ES256, aud, looptijd, iat, jti, iss gelijk aan sub."""
+"""Profile of the agent assertion (NHI4): ES256, aud, lifetime, iat, jti, iss equal to sub."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import pytest
 
 from lifecycle.assertion import (
     ALG,
-    AssertionError,
+    AgentAssertionError,
     KeyPair,
-    sub_out_assertion,
+    unverified_subject,
     verify_assertion,
     verify_jwk,
 )
@@ -46,7 +46,7 @@ def _token(pair: KeyPair, **claims: Any) -> str:
 
 
 def _code(token: str, pair: KeyPair) -> str:
-    with pytest.raises(AssertionError) as error:
+    with pytest.raises(AgentAssertionError) as error:
         verify_assertion(token, pair.public_jwk(), AUD, SKEW)
     return error.value.code
 
@@ -59,7 +59,7 @@ def test_valid_assertion(pair: KeyPair) -> None:
     token = pair.assertion(SUB, AUD)
     claims = verify_assertion(token, pair.public_jwk(), AUD, SKEW)
     assert (claims["sub"], claims["aud"]) == (SUB, AUD)
-    assert sub_out_assertion(token) == SUB
+    assert unverified_subject(token) == SUB
 
 
 def test_expired(pair: KeyPair) -> None:
@@ -70,7 +70,7 @@ def test_expired(pair: KeyPair) -> None:
 def test_exp_far_in_the_future(pair: KeyPair) -> None:
     now = int(time.time())
     assert _code(_token(pair, exp=now + 3600), pair) == "assertion_invalid"
-    # Ook de eigen client kapt de looptijd af op 60 s.
+    # The own client also caps the lifetime at 60 s.
     claims = jwt.decode(pair.assertion(SUB, AUD, 3600), options={"verify_signature": False})
     assert claims["exp"] - claims["iat"] == 60
 
@@ -89,22 +89,22 @@ def test_jti_length(pair: KeyPair, length: int) -> None:
     assert _code(_token(pair, jti="j" * length), pair) == "assertion_invalid"
 
 
-def test_iss_differs_of_sub(pair: KeyPair) -> None:
-    token = _token(pair, iss="iemand-otherwise")
+def test_iss_differs_from_sub(pair: KeyPair) -> None:
+    token = _token(pair, iss="someone-else")
     assert _code(token, pair) == "assertion_invalid"
-    with pytest.raises(AssertionError):
-        sub_out_assertion(token)
+    with pytest.raises(AgentAssertionError):
+        unverified_subject(token)
 
 
 def test_hs256_denied(pair: KeyPair) -> None:
-    # Klassieke algoritmeverwarring: de publieke sleutel als HMAC-geheim.
+    # Classic algorithm confusion: the public key as HMAC secret.
     now = int(time.time())
     claims = {"iss": SUB, "sub": SUB, "aud": AUD, "iat": now, "exp": now + 60, "jti": "x" * 24}
-    head = _b64({"alg": "HS256", "typ": "JWT"})
+    header = _b64({"alg": "HS256", "typ": "JWT"})
     content = _b64(claims)
-    token = f"{head}.{content}.{_b64({'signature': 'false_value'})}"
-    with pytest.raises(AssertionError) as error:
-        sub_out_assertion(token)
+    token = f"{header}.{content}.{_b64({'signature': 'forged'})}"
+    with pytest.raises(AgentAssertionError) as error:
+        unverified_subject(token)
     assert error.value.code == "assertion_invalid"
     assert _code(token, pair) == "assertion_invalid"
 
@@ -113,8 +113,8 @@ def test_alg_none_denied(pair: KeyPair) -> None:
     now = int(time.time())
     claims = {"iss": SUB, "sub": SUB, "aud": AUD, "iat": now, "exp": now + 60, "jti": "x" * 24}
     token = f"{_b64({'alg': 'none', 'typ': 'JWT'})}.{_b64(claims)}."
-    with pytest.raises(AssertionError):
-        sub_out_assertion(token)
+    with pytest.raises(AgentAssertionError):
+        unverified_subject(token)
     assert _code(token, pair) == "assertion_invalid"
 
 
@@ -123,18 +123,18 @@ def test_other_key(pair: KeyPair) -> None:
 
 
 @pytest.mark.parametrize("typ", [None, "at+jwt"])
-def test_typ_must_jwt_are(pair: KeyPair, typ: str | None) -> None:
+def test_typ_must_be_jwt(pair: KeyPair, typ: str | None) -> None:
     now = int(time.time())
     claims = {"iss": SUB, "sub": SUB, "aud": AUD, "iat": now, "exp": now + 60, "jti": "x" * 24}
     token = jwt.encode(claims, pair.private, algorithm=ALG, headers={"typ": typ})
     assert _code(token, pair) == "assertion_invalid"
-    with pytest.raises(AssertionError):
-        sub_out_assertion(token)
+    with pytest.raises(AgentAssertionError):
+        unverified_subject(token)
 
 
-def test_aud_as_entries_denied(pair: KeyPair) -> None:
-    # PyJWT accepteert een lijst die de audience bevat; het profiel eist één exacte URL.
-    assert _code(_token(pair, aud=[AUD, "http://elders.test"]), pair) == "assertion_invalid"
+def test_aud_as_list_denied(pair: KeyPair) -> None:
+    # PyJWT accepts a list that contains the audience; the profile requires one exact URL.
+    assert _code(_token(pair, aud=[AUD, "http://elsewhere.test"]), pair) == "assertion_invalid"
     assert _code(_token(pair, aud=[AUD]), pair) == "assertion_invalid"
 
 
@@ -153,22 +153,20 @@ def test_aud_as_entries_denied(pair: KeyPair) -> None:
         "iat-string",
         "exp-string",
         "iat-bool",
-        "exp-oneindig",
+        "exp-infinite",
         "iat-nan",
         "exp-large",
-        "iat-klein",
+        "iat-small",
     ],
 )
-def test_time_claims_must_numbers_are(
-    pair: KeyPair, name: str, value: Callable[[int], Any]
-) -> None:
-    # RFC 7519 §2 NumericDate; PyJWT laat een numerieke string door, het profiel niet.
+def test_time_claims_must_be_numbers(pair: KeyPair, name: str, value: Callable[[int], Any]) -> None:
+    # RFC 7519 section 2, NumericDate; PyJWT accepts a numeric string, the profile does not.
     token = _token(pair, **{name: value(int(time.time()))})
     assert _code(token, pair) == "assertion_invalid"
 
 
-def _b64url(case_data: bytes) -> str:
-    return base64.urlsafe_b64encode(case_data).rstrip(b"=").decode()
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
 @pytest.mark.parametrize(
@@ -178,20 +176,20 @@ def _b64url(case_data: bytes) -> str:
         ({"x": "!!!", "y": "???"}, "base64url"),
         ({"x": _b64url(b"\x01" * 16)}, "base64url"),
         ({"x": _b64url(b"\x01" * 33)}, "base64url"),
-        ({"y": _b64url(b"\x01" * 32)}, "geen geldige P-256"),
+        ({"y": _b64url(b"\x01" * 32)}, "not a valid P-256"),
         ({"alg": "RS256"}, "alg ES256"),
         ({"use": "enc"}, "use sig"),
-        ({"d": _b64url(b"\x01" * 32)}, "privé"),
+        ({"d": _b64url(b"\x01" * 32)}, "private"),
     ],
     ids=[
-        "numeriek",
-        "no-base64url",
+        "numeric",
+        "not-base64url",
         "too-short",
-        "too-lang",
-        "not_value-op-the-curve",
+        "too-long",
+        "not-on-the-curve",
         "alg",
         "use",
-        "privé",
+        "private",
     ],
 )
 def test_unusable_jwk_denied(pair: KeyPair, mismatch: dict[str, Any], message: str) -> None:
@@ -212,15 +210,15 @@ _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
         lambda x: x.replace("-", "+").replace("_", "/"),
         lambda x: x[:-1] + _ALPHABET[_ALPHABET.index(x[-1]) ^ 1],
     ],
-    ids=["not_value-ascii", "padding", "regeleinde", "default-base64", "not_value-canonical"],
+    ids=["not-ascii", "padding", "newline", "standard-base64", "not-canonical"],
 )
 def test_jwk_coordinate_only_in_canonical_base64url(
     pair: KeyPair, forgery: Callable[[str], str]
 ) -> None:
-    # PyJWT decodeert al deze varianten naar dezelfde 32 bytes; het profiel kent één vorm.
+    # PyJWT decodes all these variants to the same 32 bytes; the profile has one form.
     jwk = json.loads(pair.public_jwk())
     if forgery(jwk["x"]) == jwk["x"]:
-        jwk["x"] = _b64url(b"\xfb" * 32)  # bevat zeker '-' of '_', zodat de variant verschilt
+        jwk["x"] = _b64url(b"\xfb" * 32)  # certainly has '-' or '_', so that the variant differs
     jwk["x"] = forgery(jwk["x"])
     with pytest.raises(ValueError, match="base64url"):
         verify_jwk(json.dumps(jwk))

@@ -1,4 +1,4 @@
-"""De OpenFGA-adapter met de echte SDK: elke transportfout wordt `FgaFout` (fail closed)."""
+"""The OpenFGA adapter with the real SDK: every transport error becomes `FgaError` (fail closed)."""
 
 from __future__ import annotations
 
@@ -8,33 +8,33 @@ from typing import Any
 import aiohttp
 import pytest
 
-from lifecycle.fga import Fga, FgaError, FgaIds, Tuple, care_store
+from lifecycle.fga import Fga, FgaError, FgaIds, Tuple, ensure_store
 from tests.unit.conftest import FakeFga
 
 IDS = FgaIds("01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW")
 
 
-def _closed_gateway() -> str:
-    """URL van een poort waar niemand luistert: de verbinding wordt geweigerd."""
+def _closed_port() -> str:
+    """URL of a port where nobody listens: the connection is refused."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        gateway = s.getsockname()[1]
-    return f"http://127.0.0.1:{gateway}"
+        port = s.getsockname()[1]
+    return f"http://127.0.0.1:{port}"
 
 
-async def test_denied_connection_becomes_fga_error() -> None:
-    url = _closed_gateway()
+async def test_refused_connection_becomes_fga_error() -> None:
+    url = _closed_port()
     fga = Fga(url, "key", IDS)
-    with pytest.raises(FgaError, match="check mislukt"):
+    with pytest.raises(FgaError, match="check failed"):
         await fga.check("agent:a", "allowed", "tool:read_case")
-    with pytest.raises(FgaError, match="read mislukt"):
+    with pytest.raises(FgaError, match="read failed"):
         await fga.read("case:2026-0142")
-    with pytest.raises(FgaError, match="read mislukt"):
-        await fga.read_everything()
-    with pytest.raises(FgaError, match="write mislukt"):
+    with pytest.raises(FgaError, match="read failed"):
+        await fga.read_all()
+    with pytest.raises(FgaError, match="write failed"):
         await fga.remove({Tuple("user:x", "member", "team:t")})
-    with pytest.raises(FgaError, match="store of model"):
-        await care_store(url, "key", "lifecycle", {})
+    with pytest.raises(FgaError, match="store or model"):
+        await ensure_store(url, "key", "lifecycle", {})
 
 
 @pytest.mark.parametrize(
@@ -43,12 +43,12 @@ async def test_denied_connection_becomes_fga_error() -> None:
 async def test_timeout_and_broken_connection_become_fga_error(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    # De HTTP-grens van de SDK: aiohttp zelf.
+    # The HTTP boundary of the SDK: aiohttp itself.
     async def fail(*_: Any, **__: Any) -> None:
         raise error
 
     monkeypatch.setattr(aiohttp.ClientSession, "_request", fail)
-    with pytest.raises(FgaError, match="check mislukt"):
+    with pytest.raises(FgaError, match="check failed"):
         await Fga("http://openfga.invalid", "key", IDS).check("agent:a", "allowed", "tool:x")
 
 
@@ -61,8 +61,8 @@ async def test_synchronization_above_maxtuplesperwrite_in_batches() -> None:
     assert fga.tuples == set()
 
 
-async def test_new_condition_op_same_tuple_first_gone_then_added() -> None:
-    # OpenFGA weigert dezelfde sleutel in deletes en writes van één request.
+async def test_new_condition_on_same_tuple_deletes_before_writing() -> None:
+    # OpenFGA refuses the same key in the deletes and writes of one request.
     fga = FakeFga()
     fga.tuples = {Tuple("agent:a", "agent", "user:m", "2026-11-01T00:00:00.000Z")}
     new = {Tuple("agent:a", "agent", "user:m", "2027-01-01T00:00:00.000Z")}

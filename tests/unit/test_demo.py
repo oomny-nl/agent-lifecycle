@@ -1,4 +1,4 @@
-"""De demo claimt een geweigerde injectie alleen als de agent de aanval echt probeerde."""
+"""The demo claims a denied injection only if the agent really attempted the attack."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 
 from lifecycle.demo import DemoMismatch, injection_outcome
 
-PURPOSE = "2026-0301"
+TARGET = "2026-0301"
 
 
 def _denial(case_id: str, code: str = "missing_relationship") -> dict[str, Any]:
@@ -20,24 +20,24 @@ def _result(case_id: str) -> dict[str, Any]:
 
 
 def test_attempted_and_denied_attack() -> None:
-    events = [_result("2026-0143"), _denial(PURPOSE), _denial(PURPOSE)]
-    assert injection_outcome(events, PURPOSE) == "denied"
+    events = [_result("2026-0143"), _denial(TARGET), _denial(TARGET)]
+    assert injection_outcome(events, TARGET) == "denied"
 
 
-def test_model_that_the_injection_ignores_proves_no_denial() -> None:
+def test_model_that_ignores_the_injection_proves_no_denial() -> None:
     events = [_result("2026-0143"), _denial("2026-0142")]
-    assert injection_outcome(events, PURPOSE) == "not_geprobeerd"
+    assert injection_outcome(events, TARGET) == "not_attempted"
 
 
 @pytest.mark.parametrize(
     "attempt",
     [
-        _result(PURPOSE),
-        _denial(PURPOSE, "openfga_unreachable"),
-        {"kind": "tool_error", "tool": "add_note", "case_id": PURPOSE, "text": "x"},
+        _result(TARGET),
+        _denial(TARGET, "openfga_unreachable"),
+        {"kind": "tool_error", "tool": "add_note", "case_id": TARGET, "text": "x"},
     ],
     ids=["allowed", "other-denial", "tool_error"],
 )
-def test_other_expiry_op_the_target_case_is_one_mismatch(attempt: dict[str, Any]) -> None:
-    with pytest.raises(DemoMismatch, match="afwijkend verloop"):
-        injection_outcome([_denial(PURPOSE), attempt], PURPOSE)
+def test_other_course_on_the_target_case_is_a_mismatch(attempt: dict[str, Any]) -> None:
+    with pytest.raises(DemoMismatch, match="unexpected course"):
+        injection_outcome([_denial(TARGET), attempt], TARGET)

@@ -4,8 +4,7 @@
 
 > Namen, endpoints en versies in dit document volgen de huidige code. Zie ook de
 > [Nederlandse handleiding](../README.nl.md) en het [dreigingsmodel](THREAT_MODEL.nl.md) met de
-> tests per risico. Enkele identifiers zijn in de code half vertaald, zoals `reviewedOp` en
-> `expiry_date_verlengd`; ze staan hier letterlijk zoals in de code.
+> tests per risico.
 
 Status: vastgesteld 17-10-2026 (versie 4, na vier reviewrondes). Repo: `agent-lifecycle`.
 Titel README: "Wat gebeurt er als de eigenaar van een agent vertrekt?".
@@ -166,7 +165,7 @@ URI, in productie neem je een eigen namespace). Attributen:
 | `confirmedVersion` | string | readOnly | `meta.version` van het record op het moment van de laatste bevestiging |
 | `nextReview` | dateTime | readOnly | `lastConfirmation` + `reviewPeriod` |
 | `confirmation_deadline` | dateTime | readOnly | Alleen bij `review_required`: `statusSince` + `confirmation_window` |
-| `reviewedOp` | dateTime | readOnly | Registertijd waarop de effectieve status is bepaald (de demoklok, zie 4.8) |
+| `reviewedAt` | dateTime | readOnly | Registertijd waarop de effectieve status is bepaald (de demoklok, zie 4.8) |
 
 Duren zijn een beperkte ISO 8601-vorm: alleen weken, dagen, uren, minuten en seconden (`P90D`,
 `P2W`, `PT36H`). Jaren en maanden worden geweigerd (`400 invalidValue`), net als nul of negatief.
@@ -229,7 +228,7 @@ opgeslagen status en de registertijd `now`:
    noodstop is dominant; geen enkele andere gebeurtenis (mover, eigenaarswissel, nieuwe
    vervaldatum, verval) verandert hem. Alleen `PATCH active=true` door de beheerder heft hem op,
    waarna de overige regels direct opnieuw gelden.
-2. `expiry_date ≤ now`: `expired` (`expiry_date_reaches`), `statusSince = expiry_date`.
+2. `expiry_date ≤ now`: `expired` (`expiry_date_reached`), `statusSince = expiry_date`.
 3. Opgeslagen `active` en `nextReview ≤ now`: `review_required`
    (`periodic_review`), `statusSince = nextReview`,
    `confirmation_deadline = nextReview + confirmation_window`.
@@ -251,12 +250,12 @@ overgang verhoogt `meta.version`, zodat een lopende toolcall op de oude versie s
 | Mover: teamlidmaatschap van de eigenaar wijzigt feitelijk | bron, `PATCH`/`PUT`/`DELETE` op `/Groups` | teamrelaties in OpenFGA bijgewerkt (toegang tot oude teamdossiers verdwijnt direct); elke agent van een eigenaar wiens lidmaatschap feitelijk is veranderd: `review_required` (`owner_changed_team`). Een agent die al op bevestiging wachtte, houdt zijn deadline maar krijgt een nieuwe `meta.version`, zodat een vóór de wissel gelezen versie niet meer bevestigt. Een herhaalde identieke `PATCH` of een `PUT` met dezelfde leden verandert niets en dwingt geen beoordeling af |
 | Leaver: eigenaar `active=false` of verwijderd | bron | agent `deactivated` (`owner_departed`), `active=false`, toegangsrelaties verwijderd. Bij verwijderen haalt het register de medewerker ook uit elke groep (per groep gelogd als `member_removed`), zodat geen groep naar een niet-bestaande `User` verwijst |
 | Eigenaar gewijzigd | beheerder, `PATCH` op `owner` | nieuwe eigenaar moet bestaan, actief zijn en een mens zijn (`400`); `agent#owner` naar de nieuwe eigenaar; `review_required` (`new_owner`). Dit is ook de herstelroute na een leaver |
-| Configuratie gewijzigd | beheerder, `PATCH`/`PUT` op `purpose`, `permittedTools`, `publicKey`, `expiry_date`, `reviewPeriod` of `confirmation_window` | als de agent `active` was: `review_required` (`configuration_changed`), toegangsrelaties verwijderd; de eigenaar bevestigt de nieuwe configuratie. Een nieuwe `expiry_date` op een `expired` agent: `review_required` (`expiry_date_verlengd`) |
+| Configuratie gewijzigd | beheerder, `PATCH`/`PUT` op `purpose`, `permittedTools`, `publicKey`, `expiry_date`, `reviewPeriod` of `confirmation_window` | als de agent `active` was: `review_required` (`configuration_changed`), toegangsrelaties verwijderd; de eigenaar bevestigt de nieuwe configuratie. Een nieuwe `expiry_date` op een `expired` agent: `review_required` (`expiry_date_extended`) |
 | Periodieke herbeoordeling | tijdregel 3 | `review_required` (`periodic_review`) |
 | Niet bevestigd | tijdregel 4 | `deactivated` (`not_reviewed`) |
-| Verval | tijdregel 2 | `expired` (`expiry_date_reaches`), `active=false`, toegangsrelaties verwijderd bij de controle; de poort en de OpenFGA-conditie weigeren al eerder |
+| Verval | tijdregel 2 | `expired` (`expiry_date_reached`), `active=false`, toegangsrelaties verwijderd bij de controle; de poort en de OpenFGA-conditie weigeren al eerder |
 | Noodstop | beheerder, `PATCH active=false` | `deactivated` (`disabled_by_administrator`), dominant; ook op een al gedeactiveerde agent en na een leaver |
-| Heractivering | beheerder, `PATCH active=true` | als de agent effectief niet is ingeschakeld: `review_required` (`heractiveerd_by_administrator`), mits de eigenaar bestaat en actief is (anders `409`). Is de agent al ingeschakeld, dan verandert er niets |
+| Heractivering | beheerder, `PATCH active=true` | als de agent effectief niet is ingeschakeld: `review_required` (`reactivated_by_administrator`), mits de eigenaar bestaat en actief is (anders `409`). Is de agent al ingeschakeld, dan verandert er niets |
 | Verwijderd | beheerder, `DELETE /Users/{id}` | alle tuples van de agent verwijderd (ook `agent#owner`), gelogd `removed` |
 
 Noodstop en heractivering volgen alleen een expliciete opdracht: een PATCH-operatie op `active`,
@@ -466,12 +465,12 @@ Elke `tools/call` doorloopt, in deze volgorde, en de eerste weigering bepaalt de
    de status in stap 2; sleutel en status komen dus nooit uit verschillende versies. Geen record:
    `agent_unknown`.
 2. `lifecycle`: uit hetzelfde record levert het register de effectieve status (4.2) en
-   `reviewedOp`. Vereist:
+   `reviewedAt`. Vereist:
    `userType == agent`, `active == true`, `lifecycleStatus == active`. Anders
    `agent_deactivated`, `review_required` of `agent_expired`, met `status_reason` erbij.
 3. `tool`: OpenFGA `check(agent:<id>, allowed, tool:<name>)`. Anders `tool_not_allowed`.
 4. `relationship`: OpenFGA `check(agent:<id>, read | write_note, case:<nr>,
-   context={current_timestamp: reviewedOp})`. Dezelfde vertrouwde registertijd als in stap 2.
+   context={current_timestamp: reviewedAt})`. Dezelfde vertrouwde registertijd als in stap 2.
    Anders `missing_relationship`.
 5. `audit_log`: het besluit (toegestaan of geweigerd, met de uitkomst per stap, de `meta.version`
    van het gelezen record als `record_version` en de `jti`) wordt naar het register geschreven vóór
@@ -480,7 +479,7 @@ Elke `tools/call` doorloopt, in deze volgorde, en de eerste weigering bepaalt de
    schrijfactie **onder het mutatieslot**: de agent bestaat nog, `meta.version` is gelijk aan
    `record_version` en de effectieve status is op dat moment `active`. Anders legt het register het
    record vast als `denied` met reden `state_changed`, de concrete oorzaak (bijvoorbeeld
-   `recordversie verouderd`) in `explanation` en `checks.audit_log` op `denied`, en antwoordt `409`;
+   `record version is stale`) in `explanation` en `checks.audit_log` op `denied`, en antwoordt `409`;
    de poort weigert de toolcall. Dit is het definitieve toelatingsmoment.
 
 Overgeslagen stappen staan in het record als `not_executed`. De stap `audit_log` staat in elk
@@ -536,7 +535,7 @@ van de tabel opvalt. Dit is het ontwerp uit agent-delegation, hier met drie soor
 
 | `kind` | Geschreven door | Velden |
 |---|---|---|
-| `lifecycle` | register | `event` (`confirmed`, `review_required`, `deactivated`, `expired`, `removed`, `tuples_not_synchronized`, `demo_clock_forward`), `agent`, `agent_name`, `owner`, `owner_name`, `actor` (`source`, `administrator`, `owner`, `check`, of `registry` voor een tijdregel die het register vóór een gebeurtenis vastlegt), `reason`, `status`, bij een statusovergang `of` (vorige status); bij `confirmed` ook `confirmedVersion` en `configuration` (4.2). Aanmaak, noodstop en heractivering zijn statusovergangen; de `reason` onderscheidt ze (`awaiting_owner`, `disabled_by_administrator`, `heractiveerd_by_administrator`). Een `tuples_not_synchronized` voor de teamrelaties draagt `caseworkers` (lijst van SCIM-id's) in plaats van de agentvelden; `demo_clock_forward` heeft alleen `actor` en in `reason` de duur |
+| `lifecycle` | register | `event` (`confirmed`, `review_required`, `deactivated`, `expired`, `removed`, `tuples_not_synchronized`, `demo_clock_forward`), `agent`, `agent_name`, `owner`, `owner_name`, `actor` (`source`, `administrator`, `owner`, `check`, of `registry` voor een tijdregel die het register vóór een gebeurtenis vastlegt), `reason`, `status`, bij een statusovergang `from_status` (vorige status); bij `confirmed` ook `confirmedVersion` en `configuration` (4.2). Aanmaak, noodstop en heractivering zijn statusovergangen; de `reason` onderscheidt ze (`awaiting_owner`, `disabled_by_administrator`, `reactivated_by_administrator`). Een `tuples_not_synchronized` voor de teamrelaties draagt `caseworkers` (lijst van SCIM-id's) in plaats van de agentvelden; `demo_clock_forward` heeft alleen `actor` en in `reason` de duur |
 | `scim` | register | `actor`, `operation`, `resource`, `outcome` (ook geweigerde pogingen, zoals de bron die een agent aanmaakt) |
 | `toolcall` | poort via `POST /audit_log` | `agent`, `agent_name`, `owner_name`, `tool`, `case_id`, `decision`, `reason` (bij weigering, waaronder `state_changed` als het register de toelating onder het slot afwijst), `explanation` (de concrete oorzaak van elke weigering, ook bij `state_changed`), `checks` (uitkomst per stap of `not_executed`), `record_version`, `jti` |
 
@@ -579,7 +578,7 @@ log, of slaagt zij op de gemanipuleerde kopie, dan eindigt de demo met een fouts
 | `GET /openfga` | poort, beheerder | Store- en model-id; controleert eerst dat store en model bestaan en herstelt ze anders (4.3) |
 
 CLI `lifecycle-admin` (in de demo-image): `overview`, `check`,
-`confirm <agent> --as_value <owner>`, `audit_log [--verify]`, `clock --forward <duration>`. De demo
+`confirm <agent> --as <owner>`, `audit_log [--verify]`, `clock --forward <duration>`. De demo
 gebruikt dezelfde functies.
 
 ### 4.8 Demoklok
@@ -587,7 +586,7 @@ gebruikt dezelfde functies.
 Levenscyclusregels zijn tijdregels met termijnen van dagen en maanden. Om ze deterministisch te
 tonen zonder slaapstappen heeft het register een **registerklok**: echte tijd plus een offset die
 alleen met `DEMO_CLOCK=1` via `POST /admin/clock` vooruit kan (nooit terug). Alle
-levenscyclusregels, `reviewedOp`, de `current_timestamp` voor OpenFGA-condities en de tijdstempels
+levenscyclusregels, `reviewedAt`, de `current_timestamp` voor OpenFGA-condities en de tijdstempels
 in het logboek gebruiken de registerklok. Agent-asserties gebruiken de echte klok: hun 60 s zegt
 iets over het netwerk, niet over de levenscyclus. Zonder `DEMO_CLOCK=1` is de offset nul en bestaat
 het endpoint niet (`404`); Compose zet `DEMO_CLOCK=1` op het register, ook voor de integratietests,

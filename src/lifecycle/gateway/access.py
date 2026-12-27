@@ -1,8 +1,9 @@
-"""De vijf controles per toolcall (DESIGN §4.4): assertie, levenscyclus, tool, relatie, logboek.
+"""The five checks per tool call (DESIGN section 4.4): assertion, lifecycle, tool, relationship,
+audit log.
 
-De eerste weigering bepaalt de reden; overgeslagen stappen staan als `not_executed` in het
-record. Register en OpenFGA onbereikbaar: fail closed. Verlies van de OpenFGA-store: één herstel
-via het register, dan één herhaling.
+The first denial determines the reason; skipped steps are in the record as `not_executed`. Registry
+or OpenFGA unreachable: fail closed. Loss of the OpenFGA store: one recovery through the registry,
+then one retry.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from lifecycle.assertion import AssertionError, sub_out_assertion, verify_assertion
+from lifecycle.assertion import AgentAssertionError, unverified_subject, verify_assertion
 from lifecycle.config import Settings
 from lifecycle.fga import Fga, FgaError, FgaIds, Tuple
 from lifecycle.gateway.case_data import CASES, TOOLS
@@ -30,13 +31,13 @@ STATUS_REASON = {
 
 
 class Denied(Exception):
-    """Eén controle wees de aanroep af.
+    """One check rejected the call.
 
     Attributes:
-        stap: Naam van de controle.
-        code: Machineleesbare reden.
-        reden: Toelichting voor mens en logboek.
-        status: HTTP-status (401 identiteit, 403 autorisatie, 503 afhankelijkheid).
+        step: Name of the check.
+        code: Machine-readable reason.
+        reason: Explanation for humans and the audit log.
+        status: HTTP status (401 identity, 403 authorization, 503 dependency).
     """
 
     def __init__(self, step: str, code: str, reason: str, status: int) -> None:
@@ -46,7 +47,7 @@ class Denied(Exception):
 
 @dataclass
 class Agent:
-    """Wat de tools over de toegelaten agent mogen weten."""
+    """What the tools may know about the admitted agent."""
 
     id: str
     name: str
@@ -59,7 +60,7 @@ class Agent:
 
 @dataclass
 class Decision:
-    """Uitkomst van de controles, zoals naar het logboek geschreven."""
+    """Outcome of the checks, as written to the audit log."""
 
     allowed: bool
     agent: Agent | None
@@ -68,13 +69,13 @@ class Decision:
 
 
 class Access:
-    """De controles, met hun afhankelijkheden.
+    """The checks, with their dependencies.
 
     Args:
-        inst: Instellingen (`gateway_url` is de `aud`).
-        register: Registerclient met het poort-token.
-        fga: OpenFGA-toegang (id's komen van het register).
-        opslag: Poortopslag voor `jti`-reserveringen.
+        cfg: Settings (`gateway_url` is the `aud`).
+        registry: Registry client with the gateway token.
+        fga: OpenFGA access (the ids come from the registry).
+        storage: Gateway storage for `jti` reservations.
     """
 
     def __init__(
@@ -85,36 +86,36 @@ class Access:
         self.fga = fga
         self.storage = storage
         self._case_teams: dict[str, str | None] = {}
-        # Eén schrijver tegelijk op `dossier#team`: twee toolcalls die tegelijk dezelfde tuple
-        # schrijven, laten de tweede write falen (OpenFGA weigert een bestaande tuple), en een
-        # herstel mag niet verweven raken met een koppeling op de oude store.
+        # One writer at a time on `case#team`: two tool calls that write the same tuple at the same
+        # time make the second write fail (OpenFGA rejects an existing tuple), and a recovery must
+        # not get mixed up with a link on the old store.
         self._case_lock = asyncio.Lock()
 
-    # Stap 1 en 2 ------------------------------------------------------------------------------
+    # Steps 1 and 2 ----------------------------------------------------------------------------
 
     async def _assertion(self, authorization: str, checks: dict[str, str]) -> Agent:
         if not authorization.lower().startswith("bearer "):
-            raise Denied("assertion", "assertion_missing", "Bearer-assertie ontbreekt", 401)
+            raise Denied("assertion", "assertion_missing", "Bearer assertion missing", 401)
         token = authorization[7:].strip()
         try:
-            sub = sub_out_assertion(token)
-        except AssertionError as error:
+            sub = unverified_subject(token)
+        except AgentAssertionError as error:
             raise Denied("assertion", error.code, error.reason, 401) from error
         try:
             record = await self.registry.fetch_agent(sub)
         except RegistryError as error:
             raise Denied("assertion", "registry_unreachable", str(error), 503) from error
         if record is None:
-            raise Denied("assertion", "agent_unknown", f"geen agent met id {sub}", 401)
+            raise Denied("assertion", "agent_unknown", f"no agent with id {sub}", 401)
         e = record[URN_AGENT]
         try:
             claims = verify_assertion(
                 token, e["publicKey"], self.cfg.gateway_url, self.cfg.max_skew
             )
-        except AssertionError as error:
+        except AgentAssertionError as error:
             raise Denied("assertion", error.code, error.reason, 401) from error
         if not self.storage.reserve_jti(sub, claims["jti"], int(claims["exp"]) + self.cfg.max_skew):
-            raise Denied("assertion", "assertion_reused", "deze assertie is al gebruikt", 401)
+            raise Denied("assertion", "assertion_reused", "this assertion was already used", 401)
         checks["assertion"] = "ok"
         return Agent(
             id=record["id"],
@@ -122,7 +123,7 @@ class Access:
             owner_name=e["owner"].get("display"),
             record_version=record["meta"]["version"],
             jti=claims["jti"],
-            reviewed_op=e["reviewedOp"],
+            reviewed_op=e["reviewedAt"],
             record=record,
         )
 
@@ -136,17 +137,17 @@ class Access:
         code = STATUS_REASON.get(str(status), "agent_deactivated")
         raise Denied("lifecycle", code, f"agent is {status} ({e.get('status_reason')})", 403)
 
-    # Stap 3 en 4 ------------------------------------------------------------------------------
+    # Steps 3 and 4 ----------------------------------------------------------------------------
 
     async def _check(
         self, user: str, relationship: str, obj: str, context: dict[str, Any] | None
     ) -> bool:
-        """OpenFGA-check met één herstelpoging bij storeverlies."""
+        """OpenFGA check with one recovery attempt after loss of the store."""
         try:
             return await self.fga.check(user, relationship, obj, context)
         except FgaError as error:
-            log.warning("OpenFGA-check mislukte (%s); herstel via het register", error)
-            await self.recovery()
+            log.warning("OpenFGA check failed (%s); recovering through the registry", error)
+            await self.recover()
             return await self.fga.check(user, relationship, obj, context)
 
     async def _tool(self, agent: Agent, tool: str, checks: dict[str, str]) -> None:
@@ -155,9 +156,7 @@ class Access:
         except (FgaError, RegistryError) as error:
             raise Denied("tool", "openfga_unreachable", str(error), 503) from error
         if not allowed:
-            raise Denied(
-                "tool", "tool_not_allowed", f"tool {tool} staat niet in toegestaneTools", 403
-            )
+            raise Denied("tool", "tool_not_allowed", f"tool {tool} is not in permittedTools", 403)
         checks["tool"] = "ok"
 
     async def _relationship(
@@ -165,13 +164,11 @@ class Access:
     ) -> None:
         relationship = TOOLS.get(tool)
         if relationship is None:
-            raise Denied("relationship", "tool_unknown", f"tool {tool} bestaat niet", 403)
+            raise Denied("relationship", "tool_unknown", f"tool {tool} does not exist", 403)
         if not case_id or case_id not in CASES:
-            raise Denied(
-                "relationship", "case_id_unknown", f"dossier {case_id!r} bestaat niet", 403
-            )
+            raise Denied("relationship", "case_unknown", f"case {case_id!r} does not exist", 403)
         try:
-            await self._link_case_id(case_id)
+            await self._link_case(case_id)
             allowed = await self._check(
                 f"agent:{agent.id}",
                 relationship,
@@ -184,31 +181,31 @@ class Access:
             raise Denied(
                 "relationship",
                 "missing_relationship",
-                f"geen relatie {relationship} van {agent.name} op dossier {case_id}",
+                f"no relationship {relationship} of {agent.name} on case {case_id}",
                 403,
             )
         checks["relationship"] = "ok"
 
-    # Dossierrelaties en herstel ---------------------------------------------------------------
+    # Case relationships and recovery ----------------------------------------------------------
 
     async def sync_cases(self) -> None:
-        """`dossier#team` voor elk dossier gelijk aan het huidige team (idempotent)."""
+        """Make `case#team` of every case equal to its current team (idempotent)."""
         async with self._case_lock:
             for number in CASES:
                 await self._link(number)
 
-    async def _link_case_id(self, number: str) -> None:
-        """Breng `dossier#team` van één dossier in lijn met de huidige SCIM-id van zijn team.
+    async def _link_case(self, number: str) -> None:
+        """Bring `case#team` of one case in line with the current SCIM id of its team.
 
-        Een team dat wordt verwijderd en opnieuw aangemaakt, krijgt een nieuwe id. De poort vraagt
-        die id daarom bij elke relatiecheck op en schrijft alleen bij een verschil. Bestaat het
-        team niet, dan heeft het dossier geen teamrelatie en weigert de check.
+        A team that is removed and created again gets a new id. The gateway therefore asks for that
+        id at every relationship check and writes only if it differs. If the team does not exist,
+        the case has no team relationship and the check denies.
         """
         async with self._case_lock:
             await self._link(number)
 
     async def _link(self, number: str) -> None:
-        """`_link_case_id` voor wie het dossierslot al heeft."""
+        """`_link_case` for a caller that already holds the case lock."""
         team_id = await self.registry.team_id(CASES[number]["team"])
         if number in self._case_teams and self._case_teams[number] == team_id:
             return
@@ -216,30 +213,28 @@ class Access:
         await self.fga.synchronize(f"case:{number}", "team", desired)
         self._case_teams[number] = team_id
 
-    async def recovery(self) -> None:
-        """Haal nieuwe id's bij het register (dat herstelt store en model); herschrijf dossiers."""
+    async def recover(self) -> None:
+        """Get new ids from the registry (which restores store and model); rewrite the cases."""
         async with self._case_lock:
             store_id, model_id = await self.registry.openfga_ids()
-            if self.fga.renew(FgaIds(store_id, model_id)):
-                log.warning(
-                    "OpenFGA-store of model is vernieuwd; dossierrelaties worden herschreven"
-                )
+            if self.fga.update_ids(FgaIds(store_id, model_id)):
+                log.warning("OpenFGA store or model is new; rewriting the case relationships")
             self._case_teams.clear()
             for number in CASES:
                 await self._link(number)
 
-    # Alles samen ------------------------------------------------------------------------------
+    # All together -----------------------------------------------------------------------------
 
     async def verify(self, authorization: str, tool: str | None, case_id: str | None) -> Decision:
-        """Voer de controles uit; bij `tools/call` ook het logboekrecord (stap 5).
+        """Run the checks; for `tools/call` also the audit record (step 5).
 
         Args:
-            authorization: Waarde van de Authorization-header.
-            tool: Toolnaam bij `tools/call`, anders None (`initialize`, `tools/list`).
-            dossier: Dossiernummer uit de argumenten.
+            authorization: Value of the Authorization header.
+            tool: Tool name for `tools/call`, else None (`initialize`, `tools/list`).
+            case_id: Case number from the arguments.
 
         Returns:
-            Het besluit; bij een weigering met de `Geweigerd`-fout erin.
+            The decision; for a denial with the `Denied` error in it.
         """
         checks = dict.fromkeys(STEPS, "not_executed")
         agent: Agent | None = None
@@ -282,8 +277,8 @@ def _record(
     error: Denied | None,
 ) -> dict[str, Any]:
     if tool is not None:
-        # Stap 5 legt elk tools/call-besluit vast, ook een eerdere weigering; mislukt dat, dan
-        # zet `_log` hem op geweigerd.
+        # Step 5 records every tools/call decision, also an earlier denial; if that fails, `_log`
+        # sets it to denied.
         checks["audit_log"] = "ok"
     return {
         "kind": "toolcall",

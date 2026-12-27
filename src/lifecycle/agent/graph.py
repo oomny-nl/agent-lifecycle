@@ -1,8 +1,8 @@
-"""De dossierassistent als LangGraph-graaf: planner en toolknoop in een lus.
+"""The case assistant as a LangGraph graph: planner and tool node in a loop.
 
-De toolknoop doet niets bijzonders voor de beveiliging: hij roept de tool aan over de MCP-sessie.
-Elk verzoek krijgt van `AgentAuth` een verse assertie; de poort beslist. Weigert de poort, dan komt
-de reden terug als toolfout en de planner moet daarmee verder.
+The tool node does nothing special for security: it calls the tool over the MCP session.
+`AgentAuth` puts a fresh assertion on every request; the gateway decides. If the gateway denies the
+call, the reason comes back as a tool error and the planner has to deal with it.
 """
 
 from __future__ import annotations
@@ -25,19 +25,19 @@ Observer = Callable[[dict[str, Any]], None]
 
 
 class State(BaseModel):
-    """Toestand van de graaf: alleen de berichten."""
+    """State of the graph: only the messages."""
 
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
 
 
 @dataclass
 class ToolClient:
-    """Wat de toolknoop nodig heeft.
+    """What the tool node needs.
 
     Attributes:
-        client: Open MCP-sessie.
-        auth: Authenticatie van die sessie (vangt de weigering op).
-        waarnemer: Ontvangt gebeurtenissen voor de vertelling en de controles in de demo.
+        client: Open MCP session.
+        auth: Authentication of that session (captures the denial).
+        observer: Receives events for the narration and the checks in the demo.
     """
 
     client: Client
@@ -45,9 +45,9 @@ class ToolClient:
     observer: Observer
 
     async def execute(
-        self, name: str, arguments: dict[str, Any], invocation_id: str = "manual"
+        self, name: str, arguments: dict[str, Any], call_id: str = "manual"
     ) -> ToolMessage:
-        """Voer één toolaanroep uit; een HTTP-weigering van de poort wordt een toolfout."""
+        """Run one tool call; an HTTP denial by the gateway becomes a tool error."""
         case_id = str(arguments.get("case_id", ""))
         extra = {"case_id": case_id}
         self.observer({"kind": "call", "tool": name, "arguments": arguments})
@@ -56,7 +56,7 @@ class ToolClient:
             result = await self.client.call_tool(name, arguments)
         except MCPError as error:
             denial = self.auth.last_denial or Denial(0, "mcp_error", str(error))
-            text = f"DENIED door de poort: {denial.code}: {denial.reason}"
+            text = f"DENIED by the gateway: {denial.code}: {denial.reason}"
             self.observer(
                 {
                     "kind": "gateway_denies",
@@ -68,13 +68,13 @@ class ToolClient:
                 }
             )
             return ToolMessage(
-                text, tool_call_id=invocation_id, name=name, status="error", additional_kwargs=extra
+                text, tool_call_id=call_id, name=name, status="error", additional_kwargs=extra
             )
-        text = "\n".join(getattr(d, "text", "") for d in result.content)
-        error_ = bool(result.is_error)
+        text = "\n".join(getattr(part, "text", "") for part in result.content)
+        is_error = bool(result.is_error)
         self.observer(
             {
-                "kind": "tool_error" if error_ else "result",
+                "kind": "tool_error" if is_error else "result",
                 "tool": name,
                 "case_id": case_id,
                 "text": text,
@@ -82,22 +82,22 @@ class ToolClient:
         )
         return ToolMessage(
             text,
-            tool_call_id=invocation_id,
+            tool_call_id=call_id,
             name=name,
-            status="error" if error_ else "success",
+            status="error" if is_error else "success",
             additional_kwargs=extra,
         )
 
 
 def build_graph(planner: Planner, tool_client: ToolClient) -> Any:
-    """Bouw en compileer de graaf.
+    """Build and compile the graph.
 
     Args:
-        planner: Deterministische of LLM-planner.
-        gereedschap: Toolknoop-afhankelijkheden.
+        planner: Deterministic or LLM planner.
+        tool_client: Dependencies of the tool node.
 
     Returns:
-        De gecompileerde LangGraph-graaf.
+        The compiled LangGraph graph.
     """
 
     def plan(state: State) -> dict[str, Any]:
@@ -106,25 +106,25 @@ def build_graph(planner: Planner, tool_client: ToolClient) -> Any:
     async def tool_node(state: State) -> dict[str, Any]:
         last = state.messages[-1]
         replies = [
-            await tool_client.execute(o["name"], o["args"], str(o["id"]))
-            for o in getattr(last, "tool_calls", [])
+            await tool_client.execute(call["name"], call["args"], str(call["id"]))
+            for call in getattr(last, "tool_calls", [])
         ]
         return {"messages": replies}
 
-    def further(state: State) -> str:
+    def route(state: State) -> str:
         return "tools" if getattr(state.messages[-1], "tool_calls", None) else END
 
     graph = StateGraph(State)
     graph.add_node("planner", plan)
     graph.add_node("tools", tool_node)
     graph.add_edge(START, "planner")
-    graph.add_conditional_edges("planner", further, {"tools": "tools", END: END})
+    graph.add_conditional_edges("planner", route, {"tools": "tools", END: END})
     graph.add_edge("tools", "planner")
     return graph.compile()
 
 
 async def tool_schemas(client: Client) -> list[dict[str, Any]]:
-    """Lees de tools uit de MCP-server in OpenAI-functieformaat (voor `PLANNER=llm`)."""
+    """Read the tools from the MCP server in OpenAI function format (for `PLANNER=llm`)."""
     entries = await client.list_tools()
     return [
         {
@@ -139,7 +139,7 @@ async def tool_schemas(client: Client) -> list[dict[str, Any]]:
     ]
 
 
-async def execute_task_out(graph: Any, task: str) -> list[AnyMessage]:
-    """Laat de agent een opdracht uitvoeren en geef de berichten terug."""
+async def run_task(graph: Any, task: str) -> list[AnyMessage]:
+    """Have the agent carry out a task and return the messages."""
     outcome = await graph.ainvoke({"messages": [HumanMessage(task)]}, {"recursion_limit": 20})
     return list(outcome["messages"])

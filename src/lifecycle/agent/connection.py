@@ -1,8 +1,8 @@
-"""MCP-verbinding van de agent met per verzoek een verse, kortlevende assertie (DESIGN §4.4).
+"""MCP connection of the agent, with a fresh short-lived assertion per request (DESIGN section 4.4).
 
-De agent kent zijn SCIM-id en zijn privésleutel en niets anders: geen token voor het register,
-geen route naar OpenFGA. Elk HTTP-verzoek naar de poort draagt één eigen ES256-assertie met een
-unieke `jti`; de poort accepteert elke `jti` één keer.
+The agent knows its SCIM id and its private key and nothing else: no token for the registry, no
+route to OpenFGA. Every HTTP request to the gateway carries its own ES256 assertion with a unique
+`jti`; the gateway accepts each `jti` once.
 """
 
 from __future__ import annotations
@@ -26,12 +26,12 @@ _REASON = re.compile(r'error_description="([^"]*)"')
 
 @dataclass(frozen=True)
 class Denial:
-    """Een HTTP-weigering van de poort, uit de `WWW-Authenticate`-kop.
+    """An HTTP denial by the gateway, from the `WWW-Authenticate` header.
 
     Attributes:
-        status: HTTP-status (401 of 403, 503 bij storing).
-        code: Machineleesbare reden (`missing_relationship`, `agent_deactivated`, ...).
-        reden: Toelichting.
+        status: HTTP status (401 or 403, 503 for an outage).
+        code: Machine-readable reason (`missing_relationship`, `agent_deactivated`, ...).
+        reason: Explanation.
     """
 
     status: int
@@ -39,25 +39,25 @@ class Denial:
     reason: str
 
     @classmethod
-    def out_reply(cls, reply: httpx2.Response) -> Denial:
-        """Lees code en toelichting uit de `WWW-Authenticate`-challenge (de body is een stream)."""
+    def from_reply(cls, reply: httpx2.Response) -> Denial:
+        """Read code and explanation from the `WWW-Authenticate` challenge (the body streams)."""
         challenge = reply.headers.get("www-authenticate", "")
         code = _CODE.search(challenge)
         reason = _REASON.search(challenge)
         if code is None:
-            return cls(reply.status_code, "unknown", "HTTP-weigering zonder toelichting")
+            return cls(reply.status_code, "unknown", "HTTP denial without explanation")
         return cls(reply.status_code, code.group(1), reason.group(1) if reason else "")
 
 
 @dataclass
 class AgentAuth(httpx2.Auth):
-    """httpx2-authenticatie: zet op elk verzoek een verse assertie als Bearer.
+    """httpx2 authentication: puts a fresh assertion on every request as Bearer.
 
     Attributes:
-        sleutelpaar: Privésleutel van de agent.
-        sub: SCIM-id van de agent.
-        aud: Canonieke URL van de poort.
-        geldigheid: Levensduur van de assertie in seconden.
+        key_pair: Key pair of the agent.
+        sub: SCIM id of the agent.
+        aud: Canonical URL of the gateway.
+        validity: Lifetime of the assertion in seconds.
     """
 
     key_pair: KeyPair
@@ -69,7 +69,7 @@ class AgentAuth(httpx2.Auth):
     last_method: str | None = field(default=None, init=False)
 
     def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response]:
-        """Voeg de assertie toe en onthoud een eventuele weigering."""
+        """Add the assertion and remember a denial."""
         self.last_method = None
         if request.content:
             try:
@@ -81,11 +81,11 @@ class AgentAuth(httpx2.Auth):
         )
         reply = yield request
         if reply.status_code >= 400:
-            self.last_denial = Denial.out_reply(reply)
+            self.last_denial = Denial.from_reply(reply)
 
 
-def denial_in(error: BaseException) -> bool:
-    """Of een (eventueel geneste) uitzondering een MCP-fout is, zoals een geweigerde initialize."""
+def is_denial(error: BaseException) -> bool:
+    """Is a (possibly nested) exception an MCP error, such as a denied initialize?"""
     if isinstance(error, MCPError):
         return True
     if isinstance(error, BaseExceptionGroup):
@@ -95,14 +95,14 @@ def denial_in(error: BaseException) -> bool:
 
 @asynccontextmanager
 async def connect(gateway_url: str, auth: AgentAuth) -> AsyncGenerator[Client]:
-    """Open een MCP-sessie met de poort als deze agent.
+    """Open an MCP session with the gateway as this agent.
 
-    De `initialize` ondergaat al de controles op assertie en levenscyclus; een geweigerde agent
-    komt niet eens tot een sessie. De weigering staat dan in `auth.last_denial`.
+    `initialize` already goes through the checks on assertion and lifecycle; a denied agent does
+    not even get a session. The denial is then in `auth.last_denial`.
 
     Args:
-        gateway_url: Canonieke URL van de poort (verbinding én `aud`).
-        auth: Authenticatie van de agent.
+        gateway_url: Canonical URL of the gateway (connection and `aud`).
+        auth: Authentication of the agent.
     """
     async with (
         httpx2.AsyncClient(auth=auth, timeout=30) as http,

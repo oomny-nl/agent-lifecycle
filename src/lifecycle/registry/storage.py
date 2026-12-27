@@ -1,4 +1,4 @@
-"""SQLite-opslag van het register: SCIM-resources, tokens en het geketende logboek."""
+"""SQLite storage of the registry: SCIM resources, tokens and the hash-chained audit log."""
 
 from __future__ import annotations
 
@@ -42,16 +42,16 @@ def _hash(token: str) -> str:
 
 
 class AuditLogError(Exception):
-    """Het logboek kan niet veilig worden aangevuld (ankerfout of blokkeerstand)."""
+    """The audit log cannot be extended safely (anchor error or blocked state)."""
 
 
 class Storage:
-    """Eén SQLite-verbinding; het register draait als één proces met één asyncio-lock.
+    """One SQLite connection; the registry runs as one process with one asyncio lock.
 
     Args:
-        pad: Databasebestand.
-        anker: Ankerbestand op een apart volume.
-        base_url: Externe basis-URL voor `meta.location`.
+        path: Database file.
+        anchor: Anchor file on a separate volume.
+        base_url: External base URL for `meta.location`.
     """
 
     def __init__(self, path: Path, anchor: Path | None, base_url: str) -> None:
@@ -65,18 +65,18 @@ class Storage:
         self.base_url = base_url
         self.blocked: str | None = None
         self._queue: list[tuple[int, str]] = []
-        self._in_transaction = False  # alleen `transactie()` opent en sluit transacties
+        self._in_transaction = False  # only `transaction()` opens and closes transactions
         last_anchor = read_anchor(anchor) if anchor is not None else None
-        # Kop van de keten volgens het anker: het laatste record dat dit register zelf verankerde.
+        # Head of the chain according to the anchor: the last record this registry anchored itself.
         self._head: tuple[int, str] | None = last_anchor[-1] if last_anchor else None
 
     @contextmanager
     def transaction(self) -> Generator[None]:
-        """Eén SQLite-transactie; genest hergebruikt de buitenste.
+        """One SQLite transaction; a nested call reuses the outer one.
 
-        Logrecords binnen de transactie worden pas na de commit verankerd; de aanroeper krijgt
-        pas succes als commit én ankerwrite zijn geslaagd (DESIGN §4.6). Een fout, ook een
-        mislukte commit, rolt de transactie terug en laat haar logrecords vallen.
+        Log records inside the transaction are anchored only after the commit; the caller gets
+        success only when both commit and anchor write have succeeded (DESIGN 4.6). An error,
+        including a failed commit, rolls the transaction back and drops its log records.
         """
         if self._in_transaction:
             yield
@@ -88,33 +88,33 @@ class Storage:
             yield
             self._db.execute("COMMIT")
         except BaseException as error:
-            self._role_back(error)
+            self._roll_back(error)
             raise
         finally:
             self._in_transaction = False
-        self._anchor_record_queue()
+        self._anchor_queue()
 
-    def _role_back(self, error: BaseException) -> None:
-        """Rol een open transactie terug; lukt dat niet, dan blokkeert het logboek."""
+    def _roll_back(self, error: BaseException) -> None:
+        """Roll back an open transaction; if that fails, the audit log is blocked."""
         self._queue.clear()
         if not self._db.in_transaction:
             return
         try:
             self._db.execute("ROLLBACK")
         except sqlite3.Error as rollback_error:
-            self.blocked = f"rollback na {type(error).__name__} mislukt: {rollback_error}"
-            error.add_note(f"{self.blocked}; het register weigert verdere appends tot herstart")
+            self.blocked = f"rollback after {type(error).__name__} failed: {rollback_error}"
+            error.add_note(f"{self.blocked}; the registry refuses further appends until a restart")
 
     def _require_no_open_transaction(self) -> None:
-        """Weiger te schrijven op een verbinding die nog in een niet afgesloten transactie staat.
+        """Refuse to write on a connection that is still in an unfinished transaction.
 
-        Anders zou een volgende wijziging of logrecord in die transactie belanden: niet
-        gecommit en niet verankerd, terwijl de aanroeper succes krijgt.
+        Otherwise a following change or log record would end up in that transaction: not committed
+        and not anchored, while the caller gets success.
         """
         if self._db.in_transaction:
-            self.blocked = self.blocked or "databaseverbinding staat nog in een transactie"
+            self.blocked = self.blocked or "database connection is still in a transaction"
             raise AuditLogError(
-                f"{self.blocked}; het register weigert verdere appends tot herstart"
+                f"{self.blocked}; the registry refuses further appends until a restart"
             )
 
     # Resources --------------------------------------------------------------------------------
@@ -141,28 +141,28 @@ class Storage:
         return resource
 
     def fetch(self, kind: str, id_: str) -> dict[str, Any] | None:
-        """Eén resource, of None."""
+        """One resource, or None."""
         row = self._db.execute(
             "SELECT * FROM resources WHERE id = ? AND kind = ?", (id_, kind)
         ).fetchone()
         return self._row_to_resource(row) if row else None
 
     def all(self, kind: str) -> list[dict[str, Any]]:
-        """Alle resources van een soort, op aanmaakvolgorde."""
+        """All resources of a kind, in order of creation."""
         rows = self._db.execute(
             "SELECT * FROM resources WHERE kind = ? ORDER BY created, id", (kind,)
         ).fetchall()
         return [self._row_to_resource(r) for r in rows]
 
     def agents(self) -> list[dict[str, Any]]:
-        """Alle agents."""
+        """All agents."""
         return [u for u in self.all("User") if is_agent(u)]
 
     def create(self, kind: str, resource: dict[str, Any], now: str) -> dict[str, Any]:
-        """Sla een nieuwe resource op met servergegenereerde id en meta.
+        """Store a new resource with a server-generated id and meta.
 
         Raises:
-            ScimFout: `409 uniqueness` bij een bestaande userName of displayName.
+            ScimError: `409 uniqueness` if the userName or displayName already exists.
         """
         id_ = str(uuid.uuid4())
         content = {k: v for k, v in resource.items() if k not in ("id", "meta")}
@@ -173,11 +173,11 @@ class Storage:
                 (id_, kind, self._key(kind, resource), json.dumps(content), now, now),
             )
         except sqlite3.IntegrityError as error:
-            raise ScimError(409, f"{kind} met deze naam bestaat al", "uniqueness") from error
+            raise ScimError(409, f"{kind} with this name already exists", "uniqueness") from error
         return self._must_exist(kind, id_)
 
     def replace(self, kind: str, id_: str, resource: dict[str, Any], now: str) -> dict[str, Any]:
-        """Vervang de inhoud van een bestaande resource en verhoog de versie."""
+        """Replace the content of an existing resource and increase its version."""
         content = {k: v for k, v in resource.items() if k not in ("id", "meta")}
         try:
             self._db.execute(
@@ -186,27 +186,27 @@ class Storage:
                 (self._key(kind, resource), json.dumps(content), now, id_, kind),
             )
         except sqlite3.IntegrityError as error:
-            raise ScimError(409, f"{kind} met deze naam bestaat al", "uniqueness") from error
+            raise ScimError(409, f"{kind} with this name already exists", "uniqueness") from error
         return self._must_exist(kind, id_)
 
     def _must_exist(self, kind: str, id_: str) -> dict[str, Any]:
         saved = self.fetch(kind, id_)
         if saved is None:
-            raise RuntimeError(f"{kind} {id_} is zojuist geschreven maar niet terug te lezen")
+            raise RuntimeError(f"{kind} {id_} was just written but cannot be read back")
         return saved
 
     def remove(self, kind: str, id_: str) -> bool:
-        """Verwijder een resource; True als er iets weg is."""
+        """Remove a resource; True if something was removed."""
         cursor = self._db.execute("DELETE FROM resources WHERE id = ? AND kind = ?", (id_, kind))
         return cursor.rowcount == 1
 
     # Tokens -----------------------------------------------------------------------------------
 
-    def token_before(self, principal: str, subject: str | None, path: Path) -> str:
-        """Lever het token van een principal; maak het aan als bestand én hash ontbreken.
+    def token_for(self, principal: str, subject: str | None, path: Path) -> str:
+        """Return the token of a principal; create it if the file does not exist yet.
 
-        Het bestand in de geheimenmap is wat de client leest; de hash in de database is wat het
-        register controleert. Bestaat het bestand al (herstart), dan wordt dat hergebruikt.
+        The file in the secrets directory is what the client reads; the hash in the database is
+        what the registry checks. If the file already exists (restart), it is reused.
         """
         if path.exists():
             token = path.read_text(encoding="utf-8").strip()
@@ -221,35 +221,35 @@ class Storage:
         )
         return token
 
-    def revoke_token_in(self, subject: str) -> None:
-        """Verwijder de tokens van een eigenaar (bij verwijdering van de gebruiker)."""
+    def revoke_tokens(self, subject: str) -> None:
+        """Remove the tokens of an owner (when the user is deleted)."""
         self._db.execute("DELETE FROM tokens WHERE subject = ?", (subject,))
 
     def principal_of(self, token: str) -> tuple[str, str | None] | None:
-        """(principal, subject) bij een token, of None."""
+        """(principal, subject) for a token, or None."""
         row = self._db.execute(
             "SELECT principal, subject FROM tokens WHERE hash = ?", (_hash(token),)
         ).fetchone()
         return (row["principal"], row["subject"]) if row else None
 
-    # Logboek ----------------------------------------------------------------------------------
+    # Audit log --------------------------------------------------------------------------------
 
     def log(self, record: dict[str, Any], timestamp: Any) -> dict[str, Any]:
-        """Voeg een record toe aan de hashketen en veranker het.
+        """Append a record to the hash chain and anchor it.
 
         Args:
-            record: Inhoud (zonder `tijd`, `nr`, `vorige`, `hash`).
-            tijd: Registertijd (datetime).
+            record: Content (without `timestamp`, `number`, `previous`, `hash`).
+            timestamp: Registry time (datetime).
 
         Raises:
-            LogboekFout: In de blokkeerstand, of als de ankerwrite mislukt (zet de blokkeerstand).
-            ValueError: Als het record een veld bevat dat het logboek zelf zet.
+            AuditLogError: In the blocked state, or if the anchor write fails (sets that state).
+            ValueError: If the record contains a field that the audit log sets itself.
         """
         reserved = sorted({"timestamp", "number", "previous", "hash"} & set(record))
         if reserved:
-            raise ValueError(f"het logboek zet {reserved} zelf; laat ze weg uit het record")
+            raise ValueError(f"the audit log sets {reserved} itself; leave them out of the record")
         if self.blocked:
-            raise AuditLogError(f"logboek geblokkeerd: {self.blocked}")
+            raise AuditLogError(f"audit log is blocked: {self.blocked}")
         if not self._in_transaction:
             self._require_no_open_transaction()
         record = {"timestamp": iso(timestamp), **record}
@@ -266,69 +266,70 @@ class Storage:
         number = int(cursor.lastrowid or 0)
         self._queue.append((number, h))
         if not self._in_transaction:
-            self._anchor_record_queue()
+            self._anchor_queue()
         return {"number": number, **record, "previous": previous, "hash": h}
 
     def _verify_head(self, last: tuple[int, str] | None) -> None:
-        """Weiger een append als de database een ander laatste record heeft dan verwacht.
+        """Refuse an append if the last record in the database is not the expected one.
 
-        Verwacht is het laatst gelogde record van de lopende transactie, anders het laatst
-        verankerde. Een record dat buiten het register om is toegevoegd, blokkeert het logboek.
+        Expected is the last record logged in the running transaction, otherwise the last anchored
+        one. A record that was added outside the registry blocks the audit log.
         """
         expected = self._queue[-1] if self._queue else self._head
         if last != expected:
-            self.blocked = f"ketenkop {last} wijkt af van het verwachte record {expected}"
+            self.blocked = f"chain head {last} differs from the expected record {expected}"
             raise AuditLogError(
-                f"{self.blocked}; het register weigert verdere appends tot herstart"
+                f"{self.blocked}; the registry refuses further appends until a restart"
             )
 
-    def _anchor_record_queue(self) -> None:
-        """Schrijf de ankers van alle zojuist gecommitte records met één fsync."""
-        rules, self._queue = self._queue, []
-        if not rules:
+    def _anchor_queue(self) -> None:
+        """Write the anchors of all records just committed with one fsync."""
+        lines, self._queue = self._queue, []
+        if not lines:
             return
         if self._anchor is None:
-            self._head = rules[-1]
+            self._head = lines[-1]
             return
         try:
             with self._anchor.open("a", encoding="utf-8") as file:
-                file.writelines(f"{number} {h}\n" for number, h in rules)
+                file.writelines(f"{number} {h}\n" for number, h in lines)
                 file.flush()
                 os.fsync(file.fileno())
-            self._head = rules[-1]
+            self._head = lines[-1]
         except OSError as error:
             self.blocked = str(error)
             raise AuditLogError(
-                f"ankerwrite mislukt ({error}); het register weigert verdere appends tot herstart"
+                f"anchor write failed ({error}); the registry refuses further appends until a "
+                "restart"
             ) from error
 
     def verify_at_start(self) -> ChainCheck:
-        """Controleer keten en anker vóór het register verzoeken aanneemt.
+        """Check chain and anchor before the registry accepts requests.
 
-        Elke afwijking weigert te starten, ook een niet-verankerde staart: de keten kan een crash
-        tussen commit en ankerwrite niet onderscheiden van een correct gehasht, aangehangen record
-        (DESIGN §4.6). Het register verankert daarom nooit zelf achteraf.
+        Any deviation refuses to start, including an unanchored tail: the chain cannot tell a crash
+        between commit and anchor write from a correctly hashed record that was appended (DESIGN
+        4.6). That is why the registry never anchors afterwards by itself.
 
         Raises:
-            LogboekFout: Als keten of anker niet kloppen of records niet verankerd zijn.
+            AuditLogError: If chain or anchor are not valid or records are not anchored.
         """
         records = self.audit_log()
         anchor = read_anchor(self._anchor) if self._anchor is not None else None
         if self._anchor is not None and records and not anchor:
-            raise AuditLogError("logboek heeft records maar het anker is leeg; niet te verifiëren")
+            raise AuditLogError("audit log has records but the anchor is empty; cannot be verified")
         outcome = verify_against_anchor(records, anchor) if anchor else ChainCheck(True, "intact")
         if not outcome.intact:
-            raise AuditLogError(f"logboek bij start niet intact: {outcome.reason}")
+            raise AuditLogError(f"audit log not intact at start: {outcome.reason}")
         if outcome.not_anchored:
             raise AuditLogError(
-                f"{outcome.not_anchored} logboekrecord(s) niet verankerd; het register start "
-                "niet tot een beheerder de staart heeft beoordeeld (DESIGN §4.6)"
+                f"{outcome.not_anchored} audit log record(s) not anchored; the registry does not "
+                "start until an administrator has assessed the tail (DESIGN 4.6)"
             )
         self._head = (records[-1]["number"], records[-1]["hash"]) if records else None
         return outcome
 
     def audit_log(self) -> list[dict[str, Any]]:
-        """Alle records in volgorde."""
+        """All records in order."""
         rows = self._db.execute("SELECT * FROM audit_log ORDER BY number").fetchall()
         return [
             {

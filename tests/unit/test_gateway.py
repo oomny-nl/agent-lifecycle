@@ -1,7 +1,7 @@
-"""De poort faalt dicht (ASI08): zonder register, OpenFGA of logboek geen tooluitvoering.
+"""The gateway fails closed (ASI08): no tool runs without registry, OpenFGA or audit log.
 
-De echte poort (middleware, MCP-server, controles, SQLite) draait via Starlettes TestClient; het
-register is een `MockTransport` en OpenFGA de `NepFga`.
+The real gateway (middleware, MCP server, checks, SQLite) runs through Starlette's TestClient; the
+registry is a `MockTransport` and OpenFGA the `FakeFga`.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ from lifecycle.registry import app as registry_app
 from lifecycle.registry.app import create_app as create_registry_app
 from lifecycle.registry.scim import URN_AGENT
 from tests.unit.conftest import FakeFga, settings
-from tests.unit.conftest import Registry as RegistryTrial
+from tests.unit.conftest import Registry as RegistryFixture
 
-# Een id zoals het register hem uitgeeft (`str(uuid.uuid4())`).
+# An id as the registry issues it (`str(uuid.uuid4())`).
 AGENT = "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b"
 CASE_ID = "2026-0142"
 AUD = "http://gateway.test/mcp"
@@ -39,10 +39,10 @@ AUD = "http://gateway.test/mcp"
 
 @dataclass
 class FakeRegistry:
-    """Het register zoals de poort het via HTTP ziet.
+    """The registry as the gateway sees it over HTTP.
 
-    `onbereikbaar` laat het lezen van records falen, `logboek` stuurt het antwoord op het
-    logboekrecord, `teams` is de SCIM-id per groepsnaam.
+    `unreachable` makes reading records fail, `audit_log` controls the answer to the audit record,
+    `teams` is the SCIM id per group name.
     """
 
     pair: KeyPair
@@ -65,7 +65,7 @@ class FakeRegistry:
                 "publicKey": self.pair.public_jwk(),
                 "lifecycleStatus": "active",
                 "status_reason": "confirmed_by_owner",
-                "reviewedOp": "2026-10-17T12:00:00Z",
+                "reviewedAt": "2026-10-17T12:00:00Z",
             },
         }
 
@@ -73,7 +73,7 @@ class FakeRegistry:
         path = request.url.path
         self.paths.append(request.url.raw_path.decode())
         if self.unreachable and path.startswith("/scim/"):
-            raise httpx2.ConnectError("register weg (test)", request=request)
+            raise httpx2.ConnectError("registry is down (test)", request=request)
         if path == f"/scim/v2/Users/{AGENT}":
             record = self.agent_record()
             if self.other_id:
@@ -92,16 +92,16 @@ class FakeRegistry:
     def _log(self, record: dict[str, Any]) -> httpx2.Response:
         self.logged.append(record)
         if self.audit_log == "gone":
-            raise httpx2.ConnectError("logboek weg (test)")
+            raise httpx2.ConnectError("audit log is down (test)")
         if self.audit_log == "503":
-            return httpx2.Response(503, json={"detail": "ankerwrite mislukt"})
+            return httpx2.Response(503, json={"detail": "anchor write failed"})
         if self.audit_log == "409":
             checks = {**record["checks"], "audit_log": "denied"}
             rejected = {
                 **record,
                 "decision": "denied",
                 "reason": "state_changed",
-                "explanation": "recordversie verouderd",
+                "explanation": "record version is stale",
                 "checks": checks,
             }
             return httpx2.Response(409, json=rejected)
@@ -109,7 +109,7 @@ class FakeRegistry:
 
 
 @dataclass
-class Trial:
+class Lab:
     client: TestClient
     registry: FakeRegistry
     fga: FakeFga
@@ -145,17 +145,17 @@ def _access(tmp_path: Path, pair: KeyPair) -> tuple[Access, FakeRegistry, FakeFg
 
 
 @pytest.fixture
-def trial(tmp_path: Path) -> Iterator[Trial]:
+def lab(tmp_path: Path) -> Iterator[Lab]:
     pair = KeyPair.new()
     access, fake, fga = _access(tmp_path, pair)
     app = create_app(access, access.storage, access.registry)
     with TestClient(app, base_url="http://gateway.test") as client:
-        yield Trial(client, fake, fga, access.storage, pair)
+        yield Lab(client, fake, fga, access.storage, pair)
 
 
-async def test_concurrent_toolcalls_link_the_case_id_one_time(tmp_path: Path) -> None:
-    # Na een herstart of teamwissel kent de poort de koppeling nog niet; twee toolcalls tegelijk
-    # mogen dan niet allebei `dossier#team` schrijven (de tweede write zou falen).
+async def test_concurrent_toolcalls_link_the_case_once(tmp_path: Path) -> None:
+    # After a restart or a team change the gateway does not know the link yet; two concurrent tool
+    # calls must not both write `case#team` then (the second write would fail).
     pair = KeyPair.new()
     access, fake, fga = _access(tmp_path, pair)
     decisions, _ = await asyncio.gather(
@@ -165,12 +165,12 @@ async def test_concurrent_toolcalls_link_the_case_id_one_time(tmp_path: Path) ->
                 for _ in range(3)
             )
         ),
-        access.recovery(),
+        access.recover(),
     )
     assert [b.record["decision"] for b in decisions] == ["allowed"] * 3
     assert Tuple("team:t1", "team", f"case:{CASE_ID}") in fga.tuples
-    # Alleen het expliciete herstel vraagt `/openfga`: geen mislukte write die een tweede
-    # herstel en een herhaalde check afdwingt.
+    # Only the explicit recovery asks for `/openfga`: no failed write that forces a second recovery
+    # and a repeated check.
     assert fake.paths.count("/openfga") == 1
 
 
@@ -178,30 +178,30 @@ def _code(reply: Any) -> str:
     return str(reply.headers.get("www-authenticate", ""))
 
 
-def test_permitted_toolcall_performs_out(trial: Trial) -> None:
-    reply = trial.note()
+def test_allowed_toolcall_runs_the_tool(lab: Lab) -> None:
+    reply = lab.note()
     assert reply.status_code == 200, reply.text
-    assert len(trial.storage.notes(CASE_ID)) == 1
-    assert trial.registry.logged[-1]["decision"] == "allowed"
+    assert len(lab.storage.notes(CASE_ID)) == 1
+    assert lab.registry.logged[-1]["decision"] == "allowed"
 
 
-def test_replace_team_gets_the_case_relationship(trial: Trial) -> None:
+def test_recreated_team_gets_the_case_relationship(lab: Lab) -> None:
     def case_relationship() -> set[Tuple]:
-        return {t for t in trial.fga.tuples if t.object == f"case:{CASE_ID}"}
+        return {t for t in lab.fga.tuples if t.object == f"case:{CASE_ID}"}
 
-    assert trial.note().status_code == 200
+    assert lab.note().status_code == 200
     assert case_relationship() == {Tuple("team:t1", "team", f"case:{CASE_ID}")}
-    # Team verwijderd en opnieuw aangemaakt: een nieuwe SCIM-id, de relatie verhuist mee.
-    trial.registry.teams["work-and-income"] = "t9"
-    assert trial.note().status_code == 200
+    # Team removed and created again: a new SCIM id, and the relationship moves along.
+    lab.registry.teams["work-and-income"] = "t9"
+    assert lab.note().status_code == 200
     assert case_relationship() == {Tuple("team:t9", "team", f"case:{CASE_ID}")}
-    # Team weg: het dossier houdt geen relatie met een team dat niet meer bestaat.
-    del trial.registry.teams["work-and-income"]
-    trial.note()
+    # Team gone: the case keeps no relationship with a team that no longer exists.
+    del lab.registry.teams["work-and-income"]
+    lab.note()
     assert case_relationship() == set()
 
 
-async def test_team_outside_the_first_groups_page_found(registry: RegistryTrial) -> None:
+async def test_team_outside_the_first_groups_page_found(registry: RegistryFixture) -> None:
     for i in range(120):
         await registry.team(f"team-{i:03}")
     searched = await registry.team("Work-and-Income")
@@ -211,57 +211,57 @@ async def test_team_outside_the_first_groups_page_found(registry: RegistryTrial)
         base_url="http://registry.test",
         headers={"Authorization": f"Bearer {registry.tokens['gateway']}"},
     )
-    # De standaardpagina telt honderd groepen; de gezochte is de 121e.
+    # The default page has one hundred groups; the one we need is number 121.
     assert await client.team_id("work-and-income") == searched
     assert await client.team_id("unknown-team") is None
 
 
-def test_registry_unreachable_fails_closed(trial: Trial) -> None:
-    trial.registry.unreachable = True
-    reply = trial.note()
+def test_registry_unreachable_fails_closed(lab: Lab) -> None:
+    lab.registry.unreachable = True
+    reply = lab.note()
     assert reply.status_code == 503
     assert 'error="registry_unreachable"' in _code(reply)
-    assert trial.storage.notes(CASE_ID) == []
-    assert trial.registry.logged[-1]["checks"]["assertion"] == "denied"
-    # Is ook het logboek weg, dan blijft de poort dicht met audit_niet_vastgelegd.
-    trial.registry.audit_log = "gone"
-    assert trial.note().status_code == 503
-    assert trial.storage.notes(CASE_ID) == []
+    assert lab.storage.notes(CASE_ID) == []
+    assert lab.registry.logged[-1]["checks"]["assertion"] == "denied"
+    # If the audit log is down too, the gateway stays closed with audit_not_recorded.
+    lab.registry.audit_log = "gone"
+    assert lab.note().status_code == 503
+    assert lab.storage.notes(CASE_ID) == []
 
 
-def test_openfga_unreachable_fails_closed(trial: Trial) -> None:
-    trial.fga.fail = True
-    reply = trial.note()
+def test_openfga_unreachable_fails_closed(lab: Lab) -> None:
+    lab.fga.fail = True
+    reply = lab.note()
     assert reply.status_code == 503
     assert 'error="openfga_unreachable"' in _code(reply)
-    assert trial.storage.notes(CASE_ID) == []
-    record = trial.registry.logged[-1]
+    assert lab.storage.notes(CASE_ID) == []
+    record = lab.registry.logged[-1]
     assert (record["decision"], record["checks"]["tool"]) == ("denied", "denied")
 
 
 @pytest.mark.parametrize("outage", ["503", "gone"])
-def test_audit_log_unreachable_fails_closed(trial: Trial, outage: str) -> None:
-    trial.registry.audit_log = outage
-    reply = trial.note()
+def test_audit_log_unreachable_fails_closed(lab: Lab, outage: str) -> None:
+    lab.registry.audit_log = outage
+    reply = lab.note()
     assert reply.status_code == 503
     assert 'error="audit_not_recorded"' in _code(reply)
-    assert trial.storage.notes(CASE_ID) == []
+    assert lab.storage.notes(CASE_ID) == []
 
 
-def test_state_changed_performs_tool_not_out(trial: Trial) -> None:
-    trial.registry.audit_log = "409"
-    reply = trial.note()
+def test_state_changed_does_not_run_the_tool(lab: Lab) -> None:
+    lab.registry.audit_log = "409"
+    reply = lab.note()
     assert reply.status_code == 403
     assert 'error="state_changed"' in _code(reply)
-    assert "recordversie verouderd" in _code(reply)
-    assert trial.storage.notes(CASE_ID) == []
+    assert "record version is stale" in _code(reply)
+    assert lab.storage.notes(CASE_ID) == []
 
 
-def test_denied_toolcall_state_recorded_with_audit_log_ok(trial: Trial) -> None:
-    # Stap 5 legt ook een eerdere weigering vast; het record zegt dus niet `niet_uitgevoerd`.
-    trial.fga.allowed = False
-    assert trial.note().status_code == 403
-    [record] = trial.registry.logged
+def test_denied_toolcall_recorded_with_audit_log_ok(lab: Lab) -> None:
+    # Step 5 also records an earlier denial, so the record does not say `not_executed`.
+    lab.fga.allowed = False
+    assert lab.note().status_code == 403
+    [record] = lab.registry.logged
     assert record["checks"] == {
         "assertion": "ok",
         "lifecycle": "ok",
@@ -280,11 +280,11 @@ def test_toolcall_record_follows_the_registry_schema() -> None:
     assert registry_app._validate_toolcall(record) == record
 
 
-def _assertion(trial: Trial, sub: str = AGENT, **claims: Any) -> str:
+def _assertion(lab: Lab, sub: str = AGENT, **claims: Any) -> str:
     now = int(time.time())
     base = {"iss": sub, "sub": sub, "aud": AUD, "iat": now, "exp": now + 30, "jti": "j" * 24}
     return jwt.encode(
-        {**base, **claims}, trial.pair.private, algorithm="ES256", headers={"typ": "JWT"}
+        {**base, **claims}, lab.pair.private, algorithm="ES256", headers={"typ": "JWT"}
     )
 
 
@@ -293,33 +293,33 @@ def _assertion(trial: Trial, sub: str = AGENT, **claims: Any) -> str:
     [{"iat": f"{int(time.time())}"}, {"exp": 10**400}, {"iat": -(10**400)}],
     ids=["string", "exp-outside-float", "iat-outside-float"],
 )
-def test_invalid_time_claim_becomes_logged_denial(trial: Trial, claims: dict[str, Any]) -> None:
-    reply = trial.note(_assertion(trial, **claims))
+def test_invalid_time_claim_becomes_logged_denial(lab: Lab, claims: dict[str, Any]) -> None:
+    reply = lab.note(_assertion(lab, **claims))
     assert reply.status_code == 401
     assert 'error="assertion_invalid"' in _code(reply)
-    record = trial.registry.logged[-1]
+    record = lab.registry.logged[-1]
     assert (record["reason"], record["checks"]["assertion"]) == ("assertion_invalid", "denied")
-    assert trial.storage.notes(CASE_ID) == []
+    assert lab.storage.notes(CASE_ID) == []
 
 
 @pytest.mark.parametrize(
     "sub", ["../../../openfga", "x?filter=1", "x/../y", AGENT.upper(), "{" + AGENT + "}", "agent-1"]
 )
-def test_sub_outside_the_id_format_reaches_the_registry_not(trial: Trial, sub: str) -> None:
-    trial.registry.paths.clear()
-    reply = trial.note(_assertion(trial, sub))
+def test_sub_outside_the_id_format_never_reaches_the_registry(lab: Lab, sub: str) -> None:
+    lab.registry.paths.clear()
+    reply = lab.note(_assertion(lab, sub))
     assert reply.status_code == 401
     assert 'error="agent_unknown"' in _code(reply)
-    assert trial.registry.paths == ["/audit_log"]
-    assert trial.storage.notes(CASE_ID) == []
+    assert lab.registry.paths == ["/audit_log"]
+    assert lab.storage.notes(CASE_ID) == []
 
 
-def test_registry_with_other_record_fails_closed(trial: Trial) -> None:
-    trial.registry.other_id = True
-    reply = trial.note()
+def test_registry_with_other_record_fails_closed(lab: Lab) -> None:
+    lab.registry.other_id = True
+    reply = lab.note()
     assert reply.status_code == 503
-    assert trial.storage.notes(CASE_ID) == []
-    assert trial.registry.logged[-1]["checks"]["assertion"] == "denied"
+    assert lab.storage.notes(CASE_ID) == []
+    assert lab.registry.logged[-1]["checks"]["assertion"] == "denied"
 
 
 def test_jti_survives_restart(tmp_path: Path) -> None:
